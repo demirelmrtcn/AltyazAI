@@ -171,3 +171,14 @@ def test_run_cleans_temp(tmp_path, monkeypatch):
     except RuntimeError:
         pass
     assert [p.name for p in tmp_path.iterdir()] == ["Video [id].mkv"]
+
+
+def test_download_hook_monotonic():
+    from altyazai.pipeline import _download_hook
+    got = []
+    hook = _download_hook(lambda s, f: got.append(f))
+    info = {"requested_formats": [{}, {}]}
+    for name in ("v.mp4", "a.m4a"):
+        for b in range(0, 101, 5):
+            hook({"status": "downloading", "filename": name, "downloaded_bytes": b, "total_bytes": 100, "info_dict": info})
+    assert got == sorted(got) and got[0] >= 0.02 and abs(got[-1] - 0.15) < 1e-9

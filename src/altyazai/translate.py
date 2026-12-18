@@ -109,11 +109,13 @@ def _group(texts: list[str], context: list[str], cfg: Config) -> list[str]:
     return _group(texts[:h], context, cfg) + _group(texts[h:], context + texts[:h], cfg)
 
 
-def translate(texts: list[str], cfg: Config) -> list[str]:
+def translate(texts: list[str], cfg: Config, on_progress=None) -> list[str]:
     result: list[str] = []
     for i in range(0, len(texts), GROUP):
         chunk = texts[i:i + GROUP]
         result += _group(chunk, texts[max(0, i - CONTEXT):i], cfg)
+        if on_progress:
+            on_progress(len(result), len(texts))
     for i, (src, tr) in enumerate(zip(texts, result)):
         miss = missing_terms(src, tr)
         if miss:
@@ -124,7 +126,7 @@ def translate(texts: list[str], cfg: Config) -> list[str]:
 MAX_CPS, TARGET_CPS = 17, 15
 
 
-def shorten(srcs: list[str], trs: list[str], durs: list[float], cfg: Config) -> list[str]:
+def shorten(srcs: list[str], trs: list[str], durs: list[float], cfg: Config, on_progress=None) -> list[str]:
     """Okuma hızı MAX_CPS'i aşan çevirileri tek turda kısaltır; limit aşılırsa ya da terim kaybolursa eskisi kalır."""
     result = list(trs)
     todo = [i for i, (t, d) in enumerate(zip(trs, durs)) if len(t) / d > MAX_CPS]
@@ -139,4 +141,6 @@ def shorten(srcs: list[str], trs: list[str], durs: list[float], cfg: Config) -> 
             new = re.sub(r"^\[[^\]]*\]\s*", "", new)  # model sınır etiketini geri yazabiliyor
             if len(new) <= lim and not missing_terms(srcs[i], new):
                 result[i] = new
+        if on_progress:
+            on_progress(min(k + GROUP, len(todo)), len(todo))
     return result

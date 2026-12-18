@@ -21,19 +21,37 @@ def _log(step: str, frac: float) -> None:
     print(f"[{frac:4.0%}] {step}")
 
 
+def _mmss(s: float) -> str:
+    return f"{int(s) // 60:02d}:{int(s) % 60:02d}"
+
+
+def _download_hook(progress):
+    """yt-dlp video ve sesi ayrı dosya indirir (her biri 0->100); hepsini tek, geri gitmeyen 0.02-0.15 aralığına eşler."""
+    st = {"file": None, "done": 0, "last": 0.0}
+
+    def hook(d):
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        name = d.get("filename")
+        if d["status"] != "downloading" or not total or str(name).endswith(".vtt"):
+            return
+        if name != st["file"]:
+            if st["file"] is not None:
+                st["done"] += 1
+            st["file"] = name
+        n = len((d.get("info_dict") or {}).get("requested_formats") or [1])
+        frac = min((st["done"] + min(d["downloaded_bytes"] / total, 1.0)) / n, 1.0)
+        frac = max(frac, st["last"])
+        if int(frac * 100) != int(st["last"] * 100):  # her yüzdede bir bildir
+            progress("Video indiriliyor", 0.02 + 0.13 * frac)
+        st["last"] = frac
+
+    return hook
+
+
 def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Path | None]:
     import yt_dlp
 
-    last = [-1]
-
-    def hook(d):
-        if d["status"] == "downloading" and (d.get("total_bytes") or d.get("total_bytes_estimate")):
-            total = d.get("total_bytes") or d["total_bytes_estimate"]
-            pct = int(100 * d["downloaded_bytes"] / total)
-            if pct != last[0]:  # her yüzdede bir bildir
-                last[0] = pct
-                progress("Video indiriliyor", 0.02 + 0.13 * pct / 100)
-
+    hook = _download_hook(progress)
     opts = {
         "format": "bv*[height<=1080]+ba[language^=en]/bv*[height<=1080]+ba/b[height<=1080]/b",
         "merge_output_format": "mkv",
@@ -91,16 +109,20 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
         segs = parse_vtt(vtt.read_text(encoding="utf-8"))
     else:
         progress("Ses çözülüyor (Whisper)", 0.2)
-        segs = [s for s in transcribe(str(video), cfg.whisper_model) if not is_hallucination(s.text)]
+
+        def on_audio(done_s, total_s):
+            progress(f"Ses çözülüyor: {_mmss(done_s)} / {_mmss(total_s)}", 0.20 + 0.30 * min(done_s / max(total_s, 1), 1.0))
+        segs = [s for s in transcribe(str(video), cfg.whisper_model, on_audio) if not is_hallucination(s.text)]
     segs = merge_sentences(segs)  # önce cümle bütünlüğü; satır bölme çeviriden sonra
     if not segs:
         raise RuntimeError("Videoda konuşma bulunamadı.")
 
     progress("Türkçeye çevriliyor", 0.5)
     texts = [s.text for s in segs]
-    tr = translate(texts, cfg)
+    tr = translate(texts, cfg, lambda done, n: progress(f"{done} / {n} altyazı satırı", 0.50 + 0.35 * done / n))
     progress("Uzun altyazılar kısaltılıyor", 0.85)
-    tr = shorten(texts, tr, [max(s.end - s.start, 0.5) for s in segs], cfg)
+    tr = shorten(texts, tr, [max(s.end - s.start, 0.5) for s in segs], cfg,
+                 lambda done, n: progress(f"Kısaltılıyor: {done} / {n}", 0.85 + 0.10 * done / n))
     base = video.with_suffix("")
     srt = Path(f"{base}.tr.srt")
     write_srt(split_all([Segment(s.start, s.end, t) for s, t in zip(segs, tr)]), srt)

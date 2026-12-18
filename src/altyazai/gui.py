@@ -111,6 +111,7 @@ class MainWindow(QMainWindow):
         self._link = "#0f766e"
         self._prog_on = False  # ilerleme / bitti bloğu görünür mü
         self._t0 = 0.0
+        self._last_frac = 0.0
         self.stack = QStackedWidget()
         self.stack.addWidget(self._main_page())
         self.stack.addWidget(self._settings_page())
@@ -422,6 +423,7 @@ class MainWindow(QMainWindow):
         self.url.setEnabled(False)
         self._t0 = time.monotonic()
         self._prog_on = True
+        self._last_frac = 0.0
         self.prog.update_state(1, STEP_TITLES[0], 0, "", "")
         self._sync_segment()
         self.worker = DownloadWorker(url, self.cfg)
@@ -431,6 +433,10 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _progress(self, stage: str, frac: float):
+        if frac < self._last_frac:  # geri gitme: yalnız ayrıntı metni güncellenir
+            self.prog.detail.setText(stage)
+            return
+        self._last_frac = frac
         pct = int(frac * 100)
         step = step_of(frac)
         self.prog.update_state(step, STEP_TITLES[step - 1], pct, stage, fmt_remaining(time.monotonic() - self._t0, pct))

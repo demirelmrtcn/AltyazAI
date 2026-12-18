@@ -57,17 +57,24 @@ def load_model(name: str = "large-v3-turbo"):
     return m
 
 
-def _fw(model, audio) -> list[Segment]:
+def _fw(model, audio, on_progress=None) -> list[Segment]:
     global _CPU
     try:
         segs, _ = model.transcribe(audio, language="en", vad_filter=True)
-        return [Segment(s.start, s.end, s.text.strip()) for s in segs if s.text.strip()]
+        total = len(audio) / 16000
+        out = []
+        for s in segs:  # üreteç tembel: her segmentte ilerleme bildir
+            if s.text.strip():
+                out.append(Segment(s.start, s.end, s.text.strip()))
+            if on_progress:
+                on_progress(min(s.end, total), total)
+        return out
     except RuntimeError:
         if model.device == "cpu":
             raise
         _CPU = True  # CUDA çalışma anında patladı: bundan sonra hep CPU (model önbellekte)
         load_model.cache_clear()
-        return _fw(load_model(model.name), audio)
+        return _fw(load_model(model.name), audio, on_progress)
 
 
 def _decode(path: str) -> np.ndarray:
@@ -79,7 +86,8 @@ def _decode(path: str) -> np.ndarray:
     return np.frombuffer(r.stdout, np.float32)
 
 
-def transcribe(audio, model_name: str = "large-v3-turbo") -> list[Segment]:
+def transcribe(audio, model_name: str = "large-v3-turbo", on_progress=None) -> list[Segment]:
+    """on_progress(işlenen_sn, toplam_sn) her segmentte çağrılır (yalnız faster-whisper)."""
     model = load_model(model_name)  # Intel Mac'te açık hata verir
     if isinstance(audio, (str, os.PathLike)):
         audio = _decode(str(audio))
@@ -87,4 +95,4 @@ def transcribe(audio, model_name: str = "large-v3-turbo") -> list[Segment]:
         import mlx_whisper
         r = mlx_whisper.transcribe(audio, path_or_hf_repo=model, language="en")
         return [Segment(s["start"], s["end"], s["text"].strip()) for s in r["segments"] if s["text"].strip()]
-    return _fw(model, audio)
+    return _fw(model, audio, on_progress)
