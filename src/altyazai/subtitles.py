@@ -1,0 +1,178 @@
+"""Altyazı okuma/yazma, bölme ve videoya gömme."""
+import html
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+
+
+def ffmpeg_exe() -> str:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _ts(t: float, sep: str = ",") -> str:
+    ms = round(max(t, 0) * 1000)
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}{sep}{ms % 1000:03d}"
+
+
+def _sec(s: str) -> float:
+    s = s.replace(",", ".")
+    parts = [float(p) for p in s.split(":")]
+    h, m, sec = ([0] * (3 - len(parts)) + parts)
+    return h * 3600 + m * 60 + sec
+
+
+def write_srt(segments: list[Segment], path) -> None:
+    out = [f"{i}\n{_ts(s.start)} --> {_ts(s.end)}\n{s.text}\n" for i, s in enumerate(segments, 1)]
+    Path(path).write_text("\n".join(out), encoding="utf-8")
+
+
+_TIME = re.compile(r"^\s*([\d:.,]+)\s*-->\s*([\d:.,]+)")
+
+
+def _parse(text: str) -> list[Segment]:
+    segs = []
+    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
+        lines = block.split("\n")
+        for i, line in enumerate(lines):
+            m = _TIME.match(line)
+            if m:
+                body = " ".join(l.strip() for l in lines[i + 1:] if l.strip())
+                body = re.sub(r"<[^>]+>", "", body).strip()  # vtt/html etiketleri
+                if body:
+                    segs.append(Segment(_sec(m[1]), _sec(m[2]), body))
+                break
+    return segs
+
+
+def read_srt(path) -> list[Segment]:
+    return _parse(Path(path).read_text(encoding="utf-8-sig"))
+
+
+_SOUND = re.compile(r"^\s*(?:[\[(][^\])]*[\])]\s*)+$")  # [Music], (laughter) gibi ses etiketleri
+
+# Whisper'ın sessizlikte uydurduğu kalıplar
+HALLUCINATIONS = {
+    "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "you",
+    "please subscribe", "subscribe to my channel", "see you next time", "see you in the next video",
+}
+
+
+def is_hallucination(text: str) -> bool:
+    return re.sub(r"[^a-z ]", "", text.lower()).strip() in HALLUCINATIONS or not text.strip()
+
+
+def parse_vtt(text: str) -> list[Segment]:
+    out = []
+    for s in _parse(text):
+        body = re.sub(r"\s*>>\s*|^\s*>>", " ", html.unescape(s.text)).strip()  # konuşmacı işaretleri
+        if body and not _SOUND.match(body):
+            out.append(Segment(s.start, s.end, body))
+    return out
+
+
+_CUT = re.compile(r"[.?!\u2026][\"')\]]*$")
+_MID = re.compile(r"[;:][\"')\]]*$")
+
+
+def _cut_cost(word: str) -> int:
+    """Bu kelimeden sonra satır/altyazı kesmenin maliyeti (noktalamaya göre)."""
+    return 0 if _CUT.search(word) else 2 if _MID.search(word) else 4 if word.endswith(",") else 10
+
+
+def _lines(words: list[str], width: int) -> list[str]:
+    """Kelimeleri <= width karakterlik satırlara böler: kesim maliyeti + dengesizlik cezası en az olan bölme (DP)."""
+    n = len(words)
+    best, prev = [0.0] + [float("inf")] * n, [0] * (n + 1)
+    for i in range(n):
+        length = -1
+        for j in range(i + 1, n + 1):
+            length += len(words[j - 1]) + 1
+            if length > width and j > i + 1:
+                break
+            cost = best[i] + 8 * ((max(width - length, 0)) / width) ** 2 + (_cut_cost(words[j - 1]) if j < n else 0)
+            if cost < best[j]:
+                best[j], prev[j] = cost, i
+    out, j = [], n
+    while j:
+        out.append(" ".join(words[prev[j]:j]))
+        j = prev[j]
+    return out[::-1]
+
+
+def split_segment(seg: Segment, width: int = 42, max_dur: float = 6.0) -> list[Segment]:
+    """Segmenti en fazla 2 satırlık (\\n ile) altyazılara böler; kesimler noktalama yakınında, süre karakter oranında."""
+    words = seg.text.split()
+    if not words:
+        return [seg]
+    lines = _lines(words, width)
+    n, total, dur = len(lines), sum(map(len, lines)), seg.end - seg.start
+    cut = [_cut_cost(l.split()[-1]) for l in lines]
+
+    @lru_cache(maxsize=None)
+    def best(i: int) -> tuple[float, tuple[int, ...]]:
+        if i == n:
+            return 0, ()
+        opts = []
+        for k in (1, 2):
+            if i + k > n:
+                break
+            too_long = k == 2 and dur * sum(map(len, lines[i:i + 2])) / total > max_dur
+            c, rest = best(i + k)
+            opts.append((c + 2 + 1000 * too_long + (cut[i + k - 1] if i + k < n else 0), (k,) + rest))
+        return min(opts)
+
+    out, t, i = [], seg.start, 0
+    for k in best(0)[1]:
+        text = "\n".join(lines[i:i + k])
+        d = dur * sum(map(len, lines[i:i + k])) / total
+        out.append(Segment(t, t + d, text))
+        t, i = t + d, i + k
+    return out
+
+
+_END = re.compile(r"[.?!][\"')\]]*$")
+
+
+def merge_sentences(segs: list[Segment], max_chars: int = 300, max_dur: float = 20.0, max_gap: float = 2.0) -> list[Segment]:
+    """Segmentleri cümle sonuna (. ? !) kadar birleştirir; üst sınır ya da uzun sessizlikte keser."""
+    out: list[Segment] = []
+    cur: Segment | None = None
+    for s in segs:
+        if cur and (len(cur.text) + 1 + len(s.text) > max_chars or s.end - cur.start > max_dur or s.start - cur.end > max_gap):
+            out.append(cur)
+            cur = None
+        cur = Segment(cur.start, s.end, f"{cur.text} {s.text}") if cur else Segment(s.start, s.end, s.text)
+        if _END.search(cur.text):
+            out.append(cur)
+            cur = None
+    return out + [cur] if cur else out
+
+
+def split_all(segs: list[Segment]) -> list[Segment]:
+    return [p for s in segs for p in split_segment(s)]
+
+
+def embed(video_path, srt_path, out_path) -> Path:
+    out = Path(out_path)
+    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(video_path), "-i", str(srt_path),
+           "-map", "0", "-map", "1", "-c", "copy", "-c:s:0", "srt",
+           "-metadata:s:s:0", "language=tur", "-metadata:s:s:0", "title=Türkçe",
+           "-disposition:s:0", "default", str(out)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        raise RuntimeError(f"ffmpeg altyazıyı gömemedi: {r.stderr[-500:]}")
+    return out
