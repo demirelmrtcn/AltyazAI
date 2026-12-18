@@ -47,7 +47,9 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
     deno = shutil.which("deno", path=str(Path(sys.executable).parent)) or shutil.which("deno")
     if deno:
         opts["js_runtimes"] = {"deno": {"path": deno}}
-    if cfg.cookies_browser:
+    if cfg.cookies_file:
+        opts["cookiefile"] = cfg.cookies_file
+    elif cfg.cookies_browser:
         opts["cookiesfrombrowser"] = (cfg.cookies_browser,)
     for attempt in range(3):  # yalnız ağ hatalarında yeniden dene; özel video, geçersiz URL, bot engeli kalıcıdır
         try:
@@ -55,6 +57,10 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
                 info = ydl.extract_info(url, download=True)
             break
         except yt_dlp.utils.DownloadError as e:
+            if "DPAPI" in str(e) or "decrypt" in str(e).lower():
+                raise RuntimeError("Tarayıcı çerezleri çözülemedi: Chrome/Edge/Opera, Windows'ta çerezleri artık yt-dlp'nin "
+                                   "açamayacağı şekilde şifreliyor. Çözüm: 'Get cookies.txt LOCALLY' eklentisiyle youtube.com "
+                                   "çerezlerini dışa aktar ve Ayarlar'da 'Çerez dosyası' olarak seç (ya da Firefox'u seç).") from e
             if "not a bot" in str(e) or "Sign in to confirm" in str(e):
                 raise RuntimeError(f"{e}\nİpucu: YouTube bot engeli. Ayarlar'dan tarayıcı çerezlerini seç "
                                    "(CLI: --cookies-browser chrome).") from e

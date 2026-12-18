@@ -53,7 +53,12 @@ Ollama yerine Claude ile çeviri: Ayarlar'da sağlayıcıyı "Claude API" yap, a
 
 ### YouTube bot engeli
 
-YouTube bazen "Sign in to confirm you're not a bot" hatası verir. Ayarlar'dan "Tarayıcı çerezleri" olarak oturumu açık tarayıcını seç (CLI: `--cookies-browser chrome`). Çerezler yalnızca yt-dlp'ye verilir.
+YouTube bazen "Sign in to confirm you're not a bot" hatası verir. Çözüm, YouTube oturumunun çerezlerini yt-dlp'ye vermek:
+
+- **Firefox / Safari:** Ayarlar'da "Tarayıcı çerezleri" olarak seç (CLI: `--cookies-browser firefox`).
+- **Chrome / Edge / Opera (Windows):** Bu tarayıcılar çerezleri yt-dlp'nin açamayacağı şekilde şifreliyor ("Failed to decrypt with DPAPI" hatası). Çerezleri [Get cookies.txt LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY) eklentisiyle youtube.com açıkken `cookies.txt` olarak dışa aktar, Ayarlar'da "Çerez dosyası" olarak seç (CLI: `--cookies-file cookies.txt`).
+
+Çerezler yalnızca yt-dlp'ye verilir; `cookies.txt` dosyası oturumunu taşır, kimseyle paylaşma ve repoya koyma.
 
 ## Klasör yapısı
 

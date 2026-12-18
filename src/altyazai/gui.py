@@ -107,6 +107,13 @@ class MainWindow(QMainWindow):
         for b in ("chrome", "edge", "firefox", "safari", "brave"):
             self.cookies.addItem(b, b)
         self.cookies.setCurrentIndex(max(self.cookies.findData(self.cfg.cookies_browser), 0))
+        self.cookie_file = QLineEdit(self.cfg.cookies_file, placeholderText="cookies.txt (Chrome/Edge/Opera için önerilen)")
+        pick = QPushButton("Seç...")
+        pick.clicked.connect(lambda: self.cookie_file.setText(
+            QFileDialog.getOpenFileName(self, "Çerez dosyası", "", "Çerez dosyası (*.txt)")[0] or self.cookie_file.text()))
+        cookie_row = QHBoxLayout()
+        cookie_row.addWidget(self.cookie_file)
+        cookie_row.addWidget(pick)
         save = QPushButton("Kaydet")
         save.clicked.connect(self._save)
         form = QFormLayout(w)
@@ -116,6 +123,7 @@ class MainWindow(QMainWindow):
         form.addRow("API anahtarı", self.api_key)
         form.addRow("Whisper modeli", self.whisper)
         form.addRow("Tarayıcı çerezleri", self.cookies)
+        form.addRow("Çerez dosyası", cookie_row)
         form.addRow(save)
         return w
 
@@ -123,7 +131,8 @@ class MainWindow(QMainWindow):
         self.cfg = replace(
             self.cfg, provider=self.provider.currentData(), ollama_model=self.ollama_model.text().strip(),
             anthropic_model=self.claude_model.text().strip(), anthropic_api_key=self.api_key.text().strip(),
-            whisper_model=self.whisper.text().strip(), cookies_browser=self.cookies.currentData(), out_dir=self.out.text().strip(),
+            whisper_model=self.whisper.text().strip(), cookies_browser=self.cookies.currentData(),
+            cookies_file=self.cookie_file.text().strip(), out_dir=self.out.text().strip(),
         )
         try:
             self.cfg.save()
