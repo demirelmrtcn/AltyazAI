@@ -7,3 +7,4 @@ out/
 .env
 .omc/
 .pytest_cache/
+cookies*.txt
