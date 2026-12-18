@@ -39,7 +39,7 @@ uv run altyazai canli                    # ekrandaki videoya canlı altyazı
 
 Windows'ta `uv sync` sonrası arayüz konsol penceresi açmadan `.venv\Scripts\altyazai-gui.exe` ile de açılır; masaüstüne bu dosyanın kısayolunu koyabilirsin.
 
-İndirme modu çıktıyı varsayılan olarak `~/Videos/AltyazAI` (macOS: `~/Movies/AltyazAI`) klasörüne yazar: `.mkv`, `.tr.mkv` (altyazı gömülü) ve `.tr.srt`.
+İndirme modu çıktıyı varsayılan olarak `~/Videos/AltyazAI` (macOS: `~/Movies/AltyazAI`) klasörüne yazar: yalnız tek dosya, Türkçe altyazısı gömülü `<başlık> [<id>].mkv` (altyazı kanalı açılıp kapatılabilir). Ara dosyalar geçici alt klasörde tutulur ve iş bitince silinir.
 
 **Ayarlar** arayüzdeki "Ayarlar" sekmesinden ya da yapılandırma klasöründeki `config.json` dosyasından yapılır (Windows: `%APPDATA%\AltyazAI`, macOS: `~/Library/Application Support/AltyazAI`, Linux: `~/.config/AltyazAI`). Ollama modeli, Whisper modeli, çıktı klasörü ve çeviri sağlayıcı buradan değişir.
 

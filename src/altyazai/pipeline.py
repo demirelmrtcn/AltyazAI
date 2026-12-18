@@ -1,7 +1,9 @@
 """İndirme modu: indir -> (el yazısı altyazı | Whisper) -> çevir -> srt -> mkv'ye göm."""
+import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable
@@ -9,7 +11,7 @@ from typing import Callable
 from .config import Config
 from .subtitles import Segment, embed, ffmpeg_exe, is_hallucination, merge_sentences, parse_vtt, split_all, write_srt
 from .transcribe import transcribe
-from .translate import translate
+from .translate import shorten, translate
 
 
 _NETWORK = re.compile(r"timed out|urlopen error|connection|temporary failure|HTTP Error 5\d\d|Remote end closed|IncompleteRead|unreachable|name resolution|reset|10054|10053", re.I)
@@ -82,16 +84,11 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
     return video, subs.get(keep)
 
 
-def run(url: str, cfg: Config, progress: Callable[[str, float], None] = _log) -> Path:
-    out_dir = Path(cfg.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    progress("Video indiriliyor", 0.02)
-    video, vtt = _download(url, out_dir, progress, cfg)
-
+def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str, float], None] = _log) -> Path:
+    """İndirme sonrası: altyazı (vtt ya da Whisper) -> çeviri -> srt -> mkv'ye gömme. Çıktı video'nun yanına `.tr.mkv` yazılır."""
     if vtt and vtt.exists():
         progress("Elle yazılmış İngilizce altyazı bulundu, ses çözümü atlanıyor", 0.2)
         segs = parse_vtt(vtt.read_text(encoding="utf-8"))
-        vtt.unlink()
     else:
         progress("Ses çözülüyor (Whisper)", 0.2)
         segs = [s for s in transcribe(str(video), cfg.whisper_model) if not is_hallucination(s.text)]
@@ -100,12 +97,29 @@ def run(url: str, cfg: Config, progress: Callable[[str, float], None] = _log) ->
         raise RuntimeError("Videoda konuşma bulunamadı.")
 
     progress("Türkçeye çevriliyor", 0.5)
-    tr = translate([s.text for s in segs], cfg)
+    texts = [s.text for s in segs]
+    tr = translate(texts, cfg)
+    progress("Uzun altyazılar kısaltılıyor", 0.85)
+    tr = shorten(texts, tr, [max(s.end - s.start, 0.5) for s in segs], cfg)
     base = video.with_suffix("")
     srt = Path(f"{base}.tr.srt")
     write_srt(split_all([Segment(s.start, s.end, t) for s, t in zip(segs, tr)]), srt)
 
     progress("Altyazı videoya gömülüyor", 0.95)
-    out = embed(video, srt, Path(f"{base}.tr.mkv"))
+    return embed(video, srt, Path(f"{base}.tr.mkv"))
+
+
+def run(url: str, cfg: Config, progress: Callable[[str, float], None] = _log) -> Path:
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    progress("Video indiriliyor", 0.02)
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".altyazai-") as tmp:  # ara dosyalar burada; çıktı klasörüne yalnız sonuç mkv taşınır
+        if sys.platform == "win32":  # gizli klasör
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(tmp, 0x2)
+        video, vtt = _download(url, Path(tmp), progress, cfg)
+        done = process(video, vtt, cfg, progress)
+        out = out_dir / f"{video.stem}.mkv"
+        os.replace(done, out)
     progress("Bitti", 1.0)
     return out

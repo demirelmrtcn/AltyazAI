@@ -113,12 +113,14 @@ def _lines(words: list[str], width: int) -> list[str]:
     return out[::-1]
 
 
-def split_segment(seg: Segment, width: int = 42, max_dur: float = 6.0) -> list[Segment]:
+def split_segment(seg: Segment, width: int = 42, max_dur: float = 7.0) -> list[Segment]:
     """Segmenti en fazla 2 satırlık (\\n ile) altyazılara böler; kesimler noktalama yakınında, süre karakter oranında."""
     words = seg.text.split()
     if not words:
         return [seg]
     lines = _lines(words, width)
+    if len(lines) <= 2 and seg.end - seg.start <= max_dur:  # 2x42 sığıyorsa bölme
+        return [Segment(seg.start, seg.end, "\n".join(lines))]
     n, total, dur = len(lines), sum(map(len, lines)), seg.end - seg.start
     cut = [_cut_cost(l.split()[-1]) for l in lines]
 
@@ -147,23 +149,40 @@ def split_segment(seg: Segment, width: int = 42, max_dur: float = 6.0) -> list[S
 _END = re.compile(r"[.?!][\"')\]]*$")
 
 
-def merge_sentences(segs: list[Segment], max_chars: int = 300, max_dur: float = 20.0, max_gap: float = 2.0) -> list[Segment]:
-    """Segmentleri cümle sonuna (. ? !) kadar birleştirir; üst sınır ya da uzun sessizlikte keser."""
+def merge_sentences(segs: list[Segment], max_chars: int = 300, max_dur: float = 10.0, max_gap: float = 2.0,
+                    max_cues: int = 2) -> list[Segment]:
+    """Segmentleri cümle sonuna (. ? !) kadar birleştirir; en çok max_cues kaynak satır / max_dur sn, uzun sessizlikte keser."""
     out: list[Segment] = []
     cur: Segment | None = None
+    n = 0
     for s in segs:
-        if cur and (len(cur.text) + 1 + len(s.text) > max_chars or s.end - cur.start > max_dur or s.start - cur.end > max_gap):
+        if cur and (n >= max_cues or len(cur.text) + 1 + len(s.text) > max_chars or s.end - cur.start > max_dur or s.start - cur.end > max_gap):
             out.append(cur)
-            cur = None
-        cur = Segment(cur.start, s.end, f"{cur.text} {s.text}") if cur else Segment(s.start, s.end, s.text)
+            cur, n = None, 0
+        cur, n = (Segment(cur.start, s.end, f"{cur.text} {s.text}") if cur else Segment(s.start, s.end, s.text)), n + 1
         if _END.search(cur.text):
             out.append(cur)
-            cur = None
+            cur, n = None, 0
     return out + [cur] if cur else out
 
 
+def fix_timing(segs: list[Segment], max_cps: float = 17, min_dur: float = 1.2, gap: float = 0.1, max_pull: float = 0.5) -> list[Segment]:
+    """Okuma hızı/süre yetmeyen altyazıyı sonrakine kadar uzatır, olmazsa başlangıcı biraz öne çeker; çakışma yok."""
+    out = [Segment(s.start, s.end, s.text) for s in segs]
+    for i, s in enumerate(out):
+        need = max(len(s.text.replace("\n", " ")) / max_cps, min_dur)
+        if s.end - s.start >= need:
+            continue
+        limit = out[i + 1].start - gap if i + 1 < len(out) else float("inf")
+        s.end = max(s.end, min(s.start + need, limit))
+        if s.end - s.start < need:
+            floor = max(out[i - 1].end + gap if i else 0.0, s.start - max_pull)
+            s.start = min(s.start, max(floor, s.end - need))
+    return out
+
+
 def split_all(segs: list[Segment]) -> list[Segment]:
-    return [p for s in segs for p in split_segment(s)]
+    return fix_timing([p for s in segs for p in split_segment(s)])
 
 
 def embed(video_path, srt_path, out_path) -> Path:
