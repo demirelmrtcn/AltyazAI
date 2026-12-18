@@ -1,5 +1,7 @@
 """İndirme modu: indir -> (el yazısı altyazı | Whisper) -> çevir -> srt -> mkv'ye göm."""
 import re
+import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Callable
@@ -10,7 +12,7 @@ from .transcribe import transcribe
 from .translate import translate
 
 
-_NETWORK = re.compile(r"timed out|urlopen error|connection|temporary failure|HTTP Error 5\d\d|Remote end closed|IncompleteRead|unreachable|name resolution", re.I)
+_NETWORK = re.compile(r"timed out|urlopen error|connection|temporary failure|HTTP Error 5\d\d|Remote end closed|IncompleteRead|unreachable|name resolution|reset|10054|10053", re.I)
 
 
 def _log(step: str, frac: float) -> None:
@@ -41,6 +43,10 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
         "progress_hooks": [hook],
         "quiet": True, "no_warnings": True, "noplaylist": True,
     }
+    # YouTube artık bir JS çalışma ortamı istiyor; pip'in kurduğu deno venv'de, PATH'te olmayabilir
+    deno = shutil.which("deno", path=str(Path(sys.executable).parent)) or shutil.which("deno")
+    if deno:
+        opts["js_runtimes"] = {"deno": {"path": deno}}
     if cfg.cookies_browser:
         opts["cookiesfrombrowser"] = (cfg.cookies_browser,)
     for attempt in range(3):  # yalnız ağ hatalarında yeniden dene; özel video, geçersiz URL, bot engeli kalıcıdır
@@ -52,8 +58,11 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
             if "not a bot" in str(e) or "Sign in to confirm" in str(e):
                 raise RuntimeError(f"{e}\nİpucu: YouTube bot engeli. Ayarlar'dan tarayıcı çerezlerini seç "
                                    "(CLI: --cookies-browser chrome).") from e
-            if attempt == 2 or not _NETWORK.search(str(e)):
+            if not _NETWORK.search(str(e)):
                 raise
+            if attempt == 2:
+                raise RuntimeError(f"{e}\nİpucu: Bağlantı sürekli kesiliyor. GoodbyeDPI gibi DPI/VPN araçları "
+                                   "YouTube video sunucularıyla bağlantıyı koparabilir; kapatıp tekrar dene.") from e
             progress("Ağ hatası, yeniden deneniyor", 0.02)
             time.sleep(2)
     if not info or not info.get("requested_downloads"):
