@@ -512,6 +512,9 @@ def _hide_console() -> None:
 
 
 def main() -> None:
+    if "--check" in sys.argv:  # gizli: paketlenmiş sürümü pencere açmadan sına
+        from .check import run
+        return run()
     if sys.platform == "win32":
         _hide_console()
         import ctypes

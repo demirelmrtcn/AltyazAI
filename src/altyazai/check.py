@@ -1,0 +1,65 @@
+"""Gizli `--check`: paketlenmiş sürümün parçalarını sınar, raporu %APPDATA%/AltyazAI/check.txt'ye yazar."""
+import math
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+
+def _wav(path: str) -> None:
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / 16000))) for i in range(32000)))
+
+
+def _try(device: str, wav: str) -> str:
+    try:
+        from faster_whisper import WhisperModel
+        from .transcribe import _add_cuda_dlls
+        _add_cuda_dlls()
+        m = WhisperModel("tiny", device=device, compute_type="float16" if device == "cuda" else "int8")
+        import numpy as np
+        with wave.open(wav) as w:  # av yoluna güvenme: uygulama da diziyi doğrudan verir
+            a = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        segs, _ = m.transcribe(a, language="en", vad_filter=False)
+        return f"OK ({len(list(segs))} segments)"
+    except Exception as e:
+        return f"FAIL {type(e).__name__}: {e}"
+
+
+def run() -> None:
+    from PySide6.QtGui import QFontDatabase, QGuiApplication
+    from . import gui_theme as theme
+    from .pipeline import _download  # noqa: F401  (içe aktarma sınaması)
+    from .subtitles import ffmpeg_exe
+    from .transcribe import _add_cuda_dlls
+
+    app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1] + ["-platform", "offscreen"])
+    n0 = len(QFontDatabase.families())
+    theme.load_fonts()
+    fonts = len(QFontDatabase.families()) - n0
+    _add_cuda_dlls()
+    import ctranslate2
+    deno = shutil.which("deno", path=os.pathsep.join([getattr(sys, "_MEIPASS", ""), str(Path(sys.executable).parent)])) or shutil.which("deno")
+    wav = os.path.join(tempfile.mkdtemp(), "t.wav")
+    _wav(wav)
+    lines = [
+        f"frozen: {getattr(sys, 'frozen', False)}",
+        f"ffmpeg: {ffmpeg_exe()} exists={os.path.exists(ffmpeg_exe())}",
+        f"imageio ffmpeg: {__import__('imageio_ffmpeg').get_ffmpeg_exe()}",
+        f"deno: {deno}",
+        f"fonts loaded: {fonts}",
+        f"glossary exists: {Path(__import__('altyazai.config', fromlist=['x']).GLOSSARY_PATH).exists()}",
+        f"ctranslate2 cuda devices: {ctranslate2.get_cuda_device_count()}",
+        f"cpu transcribe: {_try('cpu', wav)}",
+        f"cuda transcribe: {_try('cuda', wav)}",
+    ]
+    out = Path(os.environ.get("APPDATA", ".")) / "AltyazAI" / "check.txt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    del app
