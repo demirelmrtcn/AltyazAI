@@ -24,6 +24,10 @@ def _system(must_keep: list[str] | None = None) -> str:
         "(ör. machine learning, LLM, RAG, fine-tuning, prompt, embedding, token, GPU). "
         "Bu terimlerin Türkçe karşılığını ya da parantez içinde açıklamasını ASLA ekleme "
         "(yanlış: 'özellik mühendisliği (feature engineering)'; doğru: 'feature engineering').\n"
+        "- Sözlük yalnız örnektir: sözlükte olmasa bile TÜM teknik, bilimsel, matematik ve programlama terimleri "
+        "(calculus, derivative, chain rule, cost function, gradient, sigmoid, ReLU, neural network vb.) İngilizce kalır; "
+        "Türkçe ekler apostrofla eklenir (gradient'i, calculus'a, neural network'ün). Parantez içinde açıklama ya da çeviri YOK.\n"
+        "- Altyazı çevirisi: kısa ve öz yaz, anlamı koru, gereksiz kelimeleri at; Türkçe metin İngilizce kaynaktan uzun olmasın.\n"
         "- Girdideki satır sayısını ve 'N: ' numaralarını aynen koru; her satır için tek satır çıktı ver.\n"
         "- Yalnızca 'N: çeviri' satırlarını yaz; açıklama, not, tırnak ekleme."
     )
@@ -78,10 +82,14 @@ def _prompt(texts: list[str], context: list[str]) -> str:
 
 
 def missing_terms(src: str, tr: str) -> list[str]:
-    """Kaynakta geçip çeviride kaybolan sözlük terimleri."""
-    def has(term, text):
-        return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.I) is not None
-    return [t for t in load_glossary() if has(t, src) and not has(t, tr)]
+    """Kaynakta geçip çeviride kaybolan ya da parantez içine alınmış sözlük terimleri."""
+    def has(term, text, suffix):
+        return re.search(rf"(?<!\w){re.escape(term)}{suffix}(?!\w)", text, re.I) is not None
+    def paren(term, text):
+        return re.search(rf"\(\s*{re.escape(term)}\s*\)", text, re.I) is not None
+    plural, turkish = r"(?:s|es|['’]s)?", r"(?:['’]\w+)?"  # kaynakta çoğul/iyelik, çeviride Türkçe ek
+    return [t for t in load_glossary()
+            if (has(t, src, plural) and not has(t, tr, turkish)) or (paren(t, tr) and not paren(t, src))]
 
 
 def translate_one(text: str, cfg: Config, context: list[str] | None = None, must_keep: list[str] | None = None,
@@ -110,4 +118,25 @@ def translate(texts: list[str], cfg: Config) -> list[str]:
         miss = missing_terms(src, tr)
         if miss:
             result[i] = translate_one(src, cfg, texts[max(0, i - CONTEXT):i], miss)
+    return result
+
+
+MAX_CPS, TARGET_CPS = 17, 15
+
+
+def shorten(srcs: list[str], trs: list[str], durs: list[float], cfg: Config) -> list[str]:
+    """Okuma hızı MAX_CPS'i aşan çevirileri tek turda kısaltır; limit aşılırsa ya da terim kaybolursa eskisi kalır."""
+    result = list(trs)
+    todo = [i for i, (t, d) in enumerate(zip(trs, durs)) if len(t) / d > MAX_CPS]
+    system = ("Altyazı editörüsün. Numaralı Türkçe altyazı satırlarını, başındaki [en fazla N karakter] sınırına uyacak şekilde kısalt. "
+              "Anlamı ve İngilizce teknik terimleri aynen koru, parantez kullanma. Numaraları koru; yalnızca 'N: metin' satırlarını yaz.")
+    for k in range(0, len(todo), GROUP):
+        idx = todo[k:k + GROUP]
+        limits = [int(TARGET_CPS * durs[i]) for i in idx]
+        user = "\n".join(f"{n}: [en fazla {lim} karakter] {trs[i]}" for n, (i, lim) in enumerate(zip(idx, limits), 1))
+        got = parse_numbered(_call(system, user, cfg), len(idx))
+        for i, lim, new in zip(idx, limits, got or []):
+            new = re.sub(r"^\[[^\]]*\]\s*", "", new)  # model sınır etiketini geri yazabiliyor
+            if len(new) <= lim and not missing_terms(srcs[i], new):
+                result[i] = new
     return result

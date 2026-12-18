@@ -69,3 +69,27 @@ Whisper
 PyTorch
 TensorFlow
 Hugging Face
+# Matematik / derin öğrenme terimleri
+calculus
+derivative
+partial derivative
+chain rule
+gradient
+cost function
+activation function
+sigmoid
+ReLU
+softmax
+feed forward
+forward pass
+backward pass
+backprop
+hidden layer
+input layer
+output layer
+weights
+bias
+neuron
+matrix
+vector
+linear algebra
