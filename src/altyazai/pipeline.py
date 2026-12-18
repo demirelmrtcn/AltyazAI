@@ -1,0 +1,96 @@
+"""İndirme modu: indir -> (el yazısı altyazı | Whisper) -> çevir -> srt -> mkv'ye göm."""
+import re
+import time
+from pathlib import Path
+from typing import Callable
+
+from .config import Config
+from .subtitles import Segment, embed, ffmpeg_exe, is_hallucination, merge_sentences, parse_vtt, split_all, write_srt
+from .transcribe import transcribe
+from .translate import translate
+
+
+_NETWORK = re.compile(r"timed out|urlopen error|connection|temporary failure|HTTP Error 5\d\d|Remote end closed|IncompleteRead|unreachable|name resolution", re.I)
+
+
+def _log(step: str, frac: float) -> None:
+    print(f"[{frac:4.0%}] {step}")
+
+
+def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Path | None]:
+    import yt_dlp
+
+    last = [-1]
+
+    def hook(d):
+        if d["status"] == "downloading" and (d.get("total_bytes") or d.get("total_bytes_estimate")):
+            total = d.get("total_bytes") or d["total_bytes_estimate"]
+            pct = int(100 * d["downloaded_bytes"] / total)
+            if pct != last[0]:  # her yüzdede bir bildir
+                last[0] = pct
+                progress("Video indiriliyor", 0.02 + 0.13 * pct / 100)
+
+    opts = {
+        "format": "bv*[height<=1080]+ba[language^=en]/bv*[height<=1080]+ba/b[height<=1080]/b",
+        "merge_output_format": "mkv",
+        "outtmpl": str(out_dir / "%(title).120B [%(id)s].%(ext)s"),
+        "ffmpeg_location": ffmpeg_exe(),
+        "writesubtitles": True,  # yalnız elle yazılmış; otomatik altyazı istenmez
+        "subtitleslangs": ["en", "en-US", "en-GB"],
+        "subtitlesformat": "vtt",
+        "progress_hooks": [hook],
+        "quiet": True, "no_warnings": True, "noplaylist": True,
+    }
+    if cfg.cookies_browser:
+        opts["cookiesfrombrowser"] = (cfg.cookies_browser,)
+    for attempt in range(3):  # yalnız ağ hatalarında yeniden dene; özel video, geçersiz URL, bot engeli kalıcıdır
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            break
+        except yt_dlp.utils.DownloadError as e:
+            if "not a bot" in str(e) or "Sign in to confirm" in str(e):
+                raise RuntimeError(f"{e}\nİpucu: YouTube bot engeli. Ayarlar'dan tarayıcı çerezlerini seç "
+                                   "(CLI: --cookies-browser chrome).") from e
+            if attempt == 2 or not _NETWORK.search(str(e)):
+                raise
+            progress("Ağ hatası, yeniden deneniyor", 0.02)
+            time.sleep(2)
+    if not info or not info.get("requested_downloads"):
+        raise RuntimeError("Video indirilemedi: yt-dlp indirilen dosyayı bildirmedi (oynatma listesi ya da desteklenmeyen bağlantı olabilir).")
+    video = Path(info["requested_downloads"][0]["filepath"])
+    subs = {k: Path(s["filepath"]) for k, s in (info.get("requested_subtitles") or {}).items() if s.get("filepath")}
+    keep = next((k for k in ("en", "en-US", "en-GB") if k in subs), next(iter(subs), None))
+    for k, p in subs.items():  # birden fazla İngilizce vtt indiyse biri kalır
+        if k != keep:
+            p.unlink(missing_ok=True)
+    return video, subs.get(keep)
+
+
+def run(url: str, cfg: Config, progress: Callable[[str, float], None] = _log) -> Path:
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    progress("Video indiriliyor", 0.02)
+    video, vtt = _download(url, out_dir, progress, cfg)
+
+    if vtt and vtt.exists():
+        progress("Elle yazılmış İngilizce altyazı bulundu, ses çözümü atlanıyor", 0.2)
+        segs = parse_vtt(vtt.read_text(encoding="utf-8"))
+        vtt.unlink()
+    else:
+        progress("Ses çözülüyor (Whisper)", 0.2)
+        segs = [s for s in transcribe(str(video), cfg.whisper_model) if not is_hallucination(s.text)]
+    segs = merge_sentences(segs)  # önce cümle bütünlüğü; satır bölme çeviriden sonra
+    if not segs:
+        raise RuntimeError("Videoda konuşma bulunamadı.")
+
+    progress("Türkçeye çevriliyor", 0.5)
+    tr = translate([s.text for s in segs], cfg)
+    base = video.with_suffix("")
+    srt = Path(f"{base}.tr.srt")
+    write_srt(split_all([Segment(s.start, s.end, t) for s, t in zip(segs, tr)]), srt)
+
+    progress("Altyazı videoya gömülüyor", 0.95)
+    out = embed(video, srt, Path(f"{base}.tr.mkv"))
+    progress("Bitti", 1.0)
+    return out

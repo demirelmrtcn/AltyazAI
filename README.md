@@ -1,0 +1,95 @@
+# AltyazAI
+
+İngilizce videolara Türkçe altyazı. İki modu var:
+
+- **İndirme modu:** Video bağlantısını ver, Türkçe altyazılı `.mkv` dosyası al. Altyazı videoya gömülür; oynatıcıdan açılıp kapatılabilir.
+- **Canlı mod:** Ekranda oynayan herhangi bir videoyu dinler, Türkçe altyazıyı ekranın altında şerit olarak gösterir.
+
+Çeviri sırasında yapay zeka terimleri (machine learning, LLM, RAG, fine-tuning, embedding, prompt...) Türkçeleştirilmez, olduğu gibi İngilizce kalır.
+
+![İndirme penceresi](docs/images/gui_indir.png)
+![Canlı altyazı şeridi](docs/images/overlay.png)
+
+## Gereksinimler
+
+- Python 3.11+ ve [uv](https://docs.astral.sh/uv/)
+- Çeviri için biri: yerel [Ollama](https://ollama.com) ya da Claude API anahtarı
+- **Windows:** NVIDIA GPU önerilir; yoksa CPU ile de çalışır (daha yavaş).
+- **macOS:** Apple Silicon (M1+) gerekir. Canlı mod için [BlackHole](https://existential.audio/blackhole/) sanal ses aygıtı:
+  1. `brew install blackhole-2ch`
+  2. Audio MIDI Setup'ta "Multi-Output Device" (Çoklu Çıkış Aygıtı) oluştur; BlackHole ve hoparlörünü işaretle.
+  3. Sistem ses çıkışını bu aygıta çevir.
+
+## Kurulum
+
+```
+git clone <bu-deponun-adresi>
+cd AltyazAI
+uv sync
+ollama pull gemma4:e4b
+```
+
+## Kullanım
+
+```
+uv run altyazai gui                      # arayüz (indirme, canlı mod, ayarlar)
+uv run altyazai indir "VIDEO_URL"        # Türkçe altyazılı mkv indir
+uv run altyazai canli                    # ekrandaki videoya canlı altyazı
+```
+
+Windows'ta `uv sync` sonrası arayüz konsol penceresi açmadan `.venv\Scripts\altyazai-gui.exe` ile de açılır; masaüstüne bu dosyanın kısayolunu koyabilirsin.
+
+İndirme modu çıktıyı varsayılan olarak `~/Videos/AltyazAI` (macOS: `~/Movies/AltyazAI`) klasörüne yazar: `.mkv`, `.tr.mkv` (altyazı gömülü) ve `.tr.srt`.
+
+**Ayarlar** arayüzdeki "Ayarlar" sekmesinden ya da yapılandırma klasöründeki `config.json` dosyasından yapılır (Windows: `%APPDATA%\AltyazAI`, macOS: `~/Library/Application Support/AltyazAI`, Linux: `~/.config/AltyazAI`). Ollama modeli, Whisper modeli, çıktı klasörü ve çeviri sağlayıcı buradan değişir.
+
+### Claude API (isteğe bağlı)
+
+Ollama yerine Claude ile çeviri: Ayarlar'da sağlayıcıyı "Claude API" yap, anahtarı gir ya da `ANTHROPIC_API_KEY` ortam değişkenini kullan. CLI'da `--provider anthropic`. Tahmini maliyet: 1 saatlik video Haiku 5.5 ile yaklaşık 0,02 $.
+
+### Sözlüğü özelleştirme
+
+Çevrilmeyecek terimler `src/altyazai/glossary.txt` içinde, satır başına bir terim. İstediğini ekle ya da çıkar; büyük/küçük harf fark etmez.
+
+### YouTube bot engeli
+
+YouTube bazen "Sign in to confirm you're not a bot" hatası verir. Ayarlar'dan "Tarayıcı çerezleri" olarak oturumu açık tarayıcını seç (CLI: `--cookies-browser chrome`). Çerezler yalnızca yt-dlp'ye verilir.
+
+## Klasör yapısı
+
+```
+src/altyazai/
+  cli.py          komut satırı girişi
+  gui.py          PySide6 ana pencere
+  config.py       kullanıcı ayarları (JSON)
+  pipeline.py     indirme modu: indir -> ses çöz -> çevir -> altyazıyı göm
+  transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper)
+  translate.py    çeviri (Ollama / Claude) ve terim koruma
+  subtitles.py    srt/vtt okuma-yazma, satır bölme, mkv'ye gömme
+  live.py         canlı mod: ses -> konuşma bölütleme -> çeviri
+  capture.py      sistem sesi yakalama (WASAPI / BlackHole)
+  overlay.py      ekranın altındaki saydam altyazı şeridi
+  glossary.txt    İngilizce kalacak terimler
+tests/            pytest testleri
+docs/             plan ve görseller
+```
+
+## Bilinen sınırlar
+
+- macOS'ta canlı mod henüz test edilmedi.
+- Tam ekran çalışan oynatıcılarda altyazı şeridi görünmeyebilir (pencereli/kenarlıksız tam ekran kullan).
+- Çeviri kalitesi seçilen modele bağlıdır; küçük yerel modeller ara sıra hata yapabilir.
+
+## Yasal not
+
+Videoları indirmek için [yt-dlp](https://github.com/yt-dlp/yt-dlp) kullanılır. Bir içeriği indirme hakkı ve ilgili sitenin kullanım koşullarına uyum kullanıcının sorumluluğundadır.
+
+## Lisans
+
+MIT
+
+---
+
+## English summary
+
+AltyazAI adds Turkish subtitles to English videos. **Download mode:** paste a link and get an `.mkv` with a toggleable embedded Turkish subtitle track. **Live mode:** captions whatever video is playing on screen via an overlay. Technical AI terms (LLM, RAG, fine-tuning, ...) are deliberately kept in English; the list is editable in `src/altyazai/glossary.txt`. Transcription uses Whisper (faster-whisper on Windows/Linux, mlx-whisper on Apple Silicon); translation uses a local Ollama model (`gemma4:e4b`) or, optionally, the Claude API. Setup: `uv sync`, `ollama pull gemma4:e4b`, then `uv run altyazai gui`. Live mode on macOS needs BlackHole and is untested. Downloading is subject to the source site's terms and your local law.

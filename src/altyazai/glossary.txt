@@ -1,0 +1,71 @@
+# Çeviride İngilizce bırakılacak terimler. Satır başına bir terim; # ile başlayan satırlar yok sayılır.
+# Büyük/küçük harf duyarsız eşleşir. İstediğin terimi ekleyebilirsin.
+AI
+AGI
+LLM
+RAG
+NLP
+GPU
+CPU
+TPU
+API
+SDK
+machine learning
+deep learning
+reinforcement learning
+supervised learning
+unsupervised learning
+neural network
+transformer
+self-attention
+encoder
+decoder
+embedding
+vector database
+tokenizer
+context window
+prompt
+prompt engineering
+system prompt
+fine-tuning
+LoRA
+quantization
+inference
+pre-training
+dataset
+benchmark
+loss function
+gradient descent
+backpropagation
+overfitting
+underfitting
+regularization
+dropout
+batch size
+learning rate
+epoch
+hyperparameter
+feature engineering
+agentic
+multi-agent
+tool calling
+function calling
+reranker
+chunking
+hallucination
+diffusion model
+foundation model
+open source
+open weights
+chain-of-thought
+reasoning model
+mixture of experts
+MoE
+GPT
+Claude
+Gemini
+Llama
+Whisper
+PyTorch
+TensorFlow
+Hugging Face

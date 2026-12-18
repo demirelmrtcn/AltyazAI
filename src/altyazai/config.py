@@ -1,0 +1,53 @@
+"""Kullanıcı ayarları: platformun yapılandırma klasöründe tek bir JSON dosyası."""
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+GLOSSARY_PATH = Path(__file__).with_name("glossary.txt")
+
+
+def config_dir() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", Path.home()))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "AltyazAI"
+
+
+@dataclass
+class Config:
+    provider: str = "ollama"  # "ollama" | "anthropic"
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "gemma4:e4b"
+    anthropic_model: str = "claude-haiku-5-5"
+    anthropic_api_key: str = field(default="", repr=False)  # boşsa ANTHROPIC_API_KEY ortam değişkeni
+    cookies_browser: str = ""  # YouTube bot engeli için: "chrome" | "edge" | "firefox" | "safari" | "brave"
+    whisper_model: str = "large-v3-turbo"
+    out_dir: str = str(Path.home() / ("Movies" if sys.platform == "darwin" else "Videos") / "AltyazAI")
+
+    def api_key(self) -> str:
+        return self.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+
+    @classmethod
+    def load(cls) -> "Config":
+        p = config_dir() / "config.json"
+        if not p.exists():
+            return cls()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            known = {f.name for f in fields(cls)}
+            return cls(**{k: v for k, v in data.items() if k in known})
+        except (ValueError, TypeError, AttributeError):  # bozuk dosya: varsayılana dön
+            return cls()
+
+    def save(self) -> None:
+        d = config_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / "config.json"
+        p.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+        if os.name == "posix":  # API anahtarı içerebilir
+            os.chmod(p, 0o600)
