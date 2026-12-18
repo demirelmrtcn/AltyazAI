@@ -214,7 +214,27 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+def _hide_console() -> None:
+    """Windows: kısayoldan açılınca beliren konsolu kapat; alt süreçler (ffmpeg, yt-dlp) de pencere açmasın."""
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    # Konsol yalnız bize aitse (kısayol/çift tık) bırak; terminalden çalıştırıldıysa dokunma.
+    if k32.GetConsoleWindow() and k32.GetConsoleProcessList((ctypes.c_uint * 2)(), 2) <= 1:
+        k32.FreeConsole()
+    # ponytail: Popen'e genel CREATE_NO_WINDOW; tek başına exe (PyInstaller --windowed) gelince gereksizleşir
+    orig = subprocess.Popen.__init__
+
+    def init(self, *a, **kw):
+        kw["creationflags"] = kw.get("creationflags", 0) | 0x08000000
+        orig(self, *a, **kw)
+
+    subprocess.Popen.__init__ = init
+
+
 def main() -> None:
+    if sys.platform == "win32":
+        _hide_console()
     app = QApplication.instance() or QApplication(sys.argv)
     win = MainWindow()
     win.show()
