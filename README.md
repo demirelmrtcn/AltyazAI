@@ -1,4 +1,14 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/altyazai-horizontal-dark.svg">
+    <img src="assets/logo/altyazai-horizontal-color.svg" alt="AltyazAI" width="360">
+  </picture>
+</p>
+
 # AltyazAI
+
+<p align="center"><img src="docs/images/tanitim.gif" alt="AltyazAI tanıtım" width="720"></p>
+<p align="center"><a href="docs/tanitim.mp4">Sesli tanıtım videosu (21 sn, mp4)</a></p>
 
 İngilizce videolara Türkçe altyazı. İki modu var:
 
@@ -37,7 +47,14 @@ uv run altyazai indir "VIDEO_URL"        # Türkçe altyazılı mkv indir
 uv run altyazai canli                    # ekrandaki videoya canlı altyazı
 ```
 
-Windows'ta `uv sync` sonrası arayüz konsol penceresi açmadan `.venv\Scripts\altyazai-gui.exe` ile de açılır; masaüstüne bu dosyanın kısayolunu koyabilirsin.
+Windows'ta `uv sync` sonrası arayüz konsol penceresi açmadan `.venv\Scripts\altyazai-gui.exe` ile de açılır; masaüstüne bu dosyanın kısayolunu koyabilirsin. Kısayola simge olarak `src\altyazai\assets\altyazai.ico` verilebilir.
+
+Açılışta boş bir terminal penceresi de beliriyorsa uv, `.venv\Scripts\pythonw.exe` dosyasını konsollu başlatıcıyla oluşturmuştur (`python.exe` ile bayt bayt aynıdır). Python kurulumundaki pencereli başlatıcıyı üstüne kopyala:
+
+```powershell
+$home_ = (Select-String .venv\pyvenv.cfg -Pattern '^home = (.*)').Matches.Groups[1].Value
+Copy-Item "$home_\Lib\venv\scripts\nt\venvwlauncher.exe" .venv\Scripts\pythonw.exe -Force
+```
 
 İndirme modu çıktıyı varsayılan olarak `~/Videos/AltyazAI` (macOS: `~/Movies/AltyazAI`) klasörüne yazar: yalnız tek dosya, Türkçe altyazısı gömülü `<başlık> [<id>].mkv` (altyazı kanalı açılıp kapatılabilir). Ara dosyalar geçici alt klasörde tutulur ve iş bitince silinir.
 
@@ -65,7 +82,9 @@ YouTube bazen "Sign in to confirm you're not a bot" hatası verir. Çözüm, You
 ```
 src/altyazai/
   cli.py          komut satırı girişi
-  gui.py          PySide6 ana pencere
+  gui.py          PySide6 ana pencere (ana ekran, ayarlar)
+  gui_theme.py    açık/koyu tema renkleri, simgeler, yazı tipleri
+  gui_widgets.py  sekme düğmesi, ilerleme çubuğu
   config.py       kullanıcı ayarları (JSON)
   pipeline.py     indirme modu: indir -> ses çöz -> çevir -> altyazıyı göm
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper)
@@ -75,6 +94,8 @@ src/altyazai/
   capture.py      sistem sesi yakalama (WASAPI / BlackHole)
   overlay.py      ekranın altındaki saydam altyazı şeridi
   glossary.txt    İngilizce kalacak terimler
+  assets/         uygulama ikonu, logo, yazı tipleri (OFL)
+assets/logo/      logo kaynakları (SVG): işaret, 16 px kesim, yazı, yatay kilit
 tests/            pytest testleri
 docs/             plan ve görseller
 ```

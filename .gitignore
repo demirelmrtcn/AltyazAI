@@ -8,3 +8,4 @@ out/
 .omc/
 .pytest_cache/
 cookies*.txt
+brag-output*/

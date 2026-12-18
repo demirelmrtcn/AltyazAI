@@ -28,6 +28,7 @@ class Config:
     cookies_browser: str = ""  # YouTube bot engeli için: "chrome" | "edge" | "firefox" | "safari" | "brave"
     cookies_file: str = ""  # tarayıcıdan dışa aktarılmış cookies.txt (Netscape biçimi); doluysa cookies_browser yerine
     whisper_model: str = "large-v3-turbo"
+    theme: str = "system"  # "light" | "dark" | "system"
     out_dir: str = str(Path.home() / ("Movies" if sys.platform == "darwin" else "Videos") / "AltyazAI")
 
     def api_key(self) -> str:
