@@ -1,0 +1,132 @@
+"""GUI teması: renk belirteçleri, stylesheet, yazı tipleri, logo ve simgeler."""
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+
+ASSETS = Path(__file__).parent / "assets"
+
+LIGHT = dict(
+    bg="#f6f7f9", text="#15181c", muted="#4b5563", seg_bg="#e7e9ee", seg_sel="#ffffff", surface="#ffffff",
+    border="#d9dde3", primary="#15181c", primary_text="#ffffff", link="#0f766e", link_hover="#115e59",
+    track="#e2e5ea", bar="#0d9488", placeholder="#6b7280", icon_link="#6b7280", error="#b91c1c",
+    shadow=(15, 23, 42, 15), hover="#e7e9ee", shine=115, focus="#0d9488", chevron="chevron-down-light.svg",
+)
+DARK = dict(
+    bg="#12151a", text="#e8eaee", muted="#a3abb5", seg_bg="#1b1f26", seg_sel="#2b313a", surface="#1b1f26",
+    border="#2b313a", primary="#2dd4bf", primary_text="#062420", link="#5eead4", link_hover="#99f6e4",
+    track="#232a32", bar="#2dd4bf", placeholder="#7d8692", icon_link="#a3abb5", error="#fca5a5",
+    shadow=(0, 0, 0, 89), hover="#232a32", shine=140, focus="#2dd4bf", chevron="chevron-down-dark.svg",
+)
+
+# Simgeler: HTML tasarımındaki SVG gövdeleri (24x24, stroke=currentColor)
+ICONS = {
+    "link": '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
+    "moon": '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    "gear": '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    "chevron-left": '<path d="M15 6l-6 6 6 6"/>',
+}
+
+
+def load_fonts() -> None:
+    for f in sorted((ASSETS / "fonts").glob("*.ttf")):
+        QFontDatabase.addApplicationFont(str(f))
+
+
+def system_is_dark() -> bool:
+    return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+
+
+def tokens(theme: str) -> dict:
+    """theme: "light" | "dark" | "system" -> renk sözlüğü."""
+    dark = system_is_dark() if theme not in ("light", "dark") else theme == "dark"
+    return DARK if dark else LIGHT
+
+
+def _dpr() -> float:
+    return QGuiApplication.primaryScreen().devicePixelRatio()
+
+
+def _render(path_or_bytes, w: float, h: float) -> QPixmap:
+    r = QSvgRenderer(path_or_bytes)
+    d = _dpr()
+    pm = QPixmap(round(w * d), round(h * d))
+    pm.setDevicePixelRatio(d)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    r.render(p, QRectF(0, 0, w, h))
+    p.end()
+    return pm
+
+
+def icon(name: str, color: str, size: int = 20) -> QIcon:
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" '
+           f'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>')
+    return QIcon(_render(svg.encode(), size, size))
+
+
+def logo_pixmap(t: dict, height: int = 24) -> QPixmap:
+    f = ASSETS / ("altyazai-horizontal-dark.svg" if t is DARK else "altyazai-horizontal-color.svg")
+    return _render(str(f), height * 1014 / 256, height)  # viewBox 1014x256
+
+
+def app_icon() -> QIcon:
+    return QIcon(str(ASSETS / ("altyazai.ico" if sys.platform == "win32" else "icon-512.png")))
+
+
+def stylesheet(t: dict) -> str:
+    chev = (ASSETS / t["chevron"]).as_posix()
+    return f"""
+* {{ font-family: 'Inter'; font-size: 14px; font-weight: 400; }}
+QMainWindow, #root {{ background: {t['bg']}; color: {t['text']}; }}
+QLabel {{ color: {t['text']}; background: transparent; }}
+#muted, #meta, #detail, #stepLbl, #field {{ color: {t['muted']}; }}
+#meta, #detail {{ font-size: 13px; }}
+#field {{ font-size: 13px; }}
+#hint {{ color: {t['muted']}; font-size: 12px; }}
+#stepLbl {{ font-size: 12px; font-weight: 600; }}
+#stepTitle {{ font-size: 18px; font-weight: 600; }}
+#pct {{ font-family: 'JetBrains Mono'; font-size: 28px; font-weight: 500; }}
+/* Space Grotesk yalnız SemiBold (600) çıkarılmış tek yüzdür; Qt 400 isterse onu sentetik kalınlaştırmadan alır */
+#h1, #h1s {{ font-family: 'Space Grotesk'; font-weight: 400; }}
+#h1 {{ font-size: 30px; }}
+#h1s {{ font-size: 22px; }}
+#h2 {{ font-size: 15px; font-weight: 600; }}
+#meta[error="true"] {{ color: {t['error']}; }}
+QPushButton {{ border: 2px solid transparent; }}
+QPushButton:focus {{ border: 2px solid {t['focus']}; }}
+#iconBtn {{ border-radius: 12px; background: transparent; }}
+#iconBtn:hover {{ background: {t['hover']}; }}
+#iconBtn:focus {{ border: 2px solid {t['focus']}; }}
+#seg {{ background: {t['seg_bg']}; border-radius: 12px; }}
+#segS {{ background: {t['seg_bg']}; border-radius: 10px; }}
+#seg QPushButton, #segS QPushButton {{ background: transparent; color: {t['muted']}; font-weight: 500; }}
+#seg QPushButton {{ padding: 0 18px; border-radius: 9px; }}
+#segS QPushButton {{ border-radius: 7px; font-weight: 400; }}
+#seg QPushButton:checked, #segS QPushButton:checked {{ background: {t['seg_sel']}; color: {t['text']}; font-weight: 600; }}
+#seg QPushButton:focus:!checked, #segS QPushButton:focus:!checked {{ border: 2px solid {t['focus']}; }}
+#card {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 16px; }}
+#card[focused="true"] {{ border: 1px solid {t['focus']}; }}
+#urlInput {{ border: 0; padding: 0; background: transparent; color: {t['text']}; font-size: 15px; selection-background-color: {t['bar']}; selection-color: {t['primary_text']}; }}
+#primary {{ background: {t['primary']}; color: {t['primary_text']}; font-weight: 600; border-radius: 11px; padding: 0 18px; }}
+#primary[wide="true"] {{ padding: 0 20px; }}
+#primary:disabled {{ background: {t['seg_sel']}; color: {t['muted']}; }}
+#ghost {{ background: transparent; color: {t['text']}; font-weight: 500; border-radius: 11px; padding: 0 16px; }}
+#ghost:hover {{ background: {t['hover']}; }}
+QLineEdit, QComboBox, #pick {{ padding: 0 12px; border-radius: 10px; border: 1px solid {t['border']};
+    background: {t['surface']}; color: {t['text']}; selection-background-color: {t['bar']}; selection-color: {t['primary_text']}; }}
+QLineEdit {{ placeholder-text-color: {t['placeholder']}; }}
+QLineEdit:focus, QComboBox:focus {{ border: 1px solid {t['focus']}; }}
+#pick {{ padding: 0 14px; }}
+#pick:hover {{ background: {t['hover']}; }}
+#pick:focus {{ border: 1px solid {t['focus']}; }}
+QComboBox {{ padding: 0 10px; }}
+QComboBox::drop-down {{ border: 0; width: 24px; }}
+QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}
+QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border']};
+    selection-background-color: {t['seg_bg']}; selection-color: {t['text']}; outline: 0; padding: 4px; }}
+"""
