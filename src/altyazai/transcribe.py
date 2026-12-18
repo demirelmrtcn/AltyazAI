@@ -15,6 +15,11 @@ def _add_cuda_dlls() -> None:
     """Windows'ta pip ile gelen CUDA DLL'lerini yükleyiciye tanıt."""
     if sys.platform != "win32":
         return
+    if getattr(sys, "frozen", False):  # tek dosyalık exe: GPU paketi exe'nin yanındaki cuda/ klasörüne açılır
+        d = os.path.join(os.path.dirname(sys.executable), "cuda")
+        if os.path.isdir(d):
+            os.add_dll_directory(d)
+            os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
     for p in sys.path:
         for d in glob.glob(os.path.join(p, "nvidia", "*", "bin")):
             os.add_dll_directory(d)

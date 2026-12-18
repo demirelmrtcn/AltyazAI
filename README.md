@@ -7,8 +7,7 @@
 
 # AltyazAI
 
-<p align="center"><img src="docs/images/tanitim.gif" alt="AltyazAI tanıtım" width="720"></p>
-<p align="center"><a href="docs/tanitim.mp4">Sesli tanıtım videosu (21 sn, mp4)</a></p>
+https://github.com/user-attachments/assets/545702ec-c5e9-4a37-95f6-fac399f48a70
 
 İngilizce videolara Türkçe altyazı. İki modu var:
 
@@ -30,10 +29,19 @@
   2. Audio MIDI Setup'ta "Multi-Output Device" (Çoklu Çıkış Aygıtı) oluştur; BlackHole ve hoparlörünü işaretle.
   3. Sistem ses çıkışını bu aygıta çevir.
 
-## Kurulum
+## İndir (Windows)
+
+Python kurmadan kullanmak için [Releases](../../releases) sayfasından:
+
+1. `AltyazAI.exe` dosyasını indir ve çift tıkla (tek dosya, kurulum yok).
+2. NVIDIA ekran kartın varsa ayrıca `AltyazAI-CUDA.zip` dosyasını indir ve exe'nin yanına aç; `AltyazAI.exe` ile aynı yerde bir `cuda` klasörü olmalı. Bu klasör varsa GPU kendiliğinden kullanılır, yoksa CPU ile çalışır.
+3. Çeviri için [Ollama](https://ollama.com) ayrıca kurulmalı: `ollama pull gemma4:e4b`
+4. İlk çalıştırmada Whisper modeli indirilir; birkaç dakika sürebilir.
+
+## Kurulum (kaynaktan)
 
 ```
-git clone <bu-deponun-adresi>
+git clone https://github.com/demirelmrtcn/AltyazAI
 cd AltyazAI
 uv sync
 ollama pull gemma4:e4b
@@ -93,9 +101,11 @@ src/altyazai/
   live.py         canlı mod: ses -> konuşma bölütleme -> çeviri
   capture.py      sistem sesi yakalama (WASAPI / BlackHole)
   overlay.py      ekranın altındaki saydam altyazı şeridi
+  check.py        exe öz denetimi (AltyazAI.exe --check)
   glossary.txt    İngilizce kalacak terimler
   assets/         uygulama ikonu, logo, yazı tipleri (OFL)
 assets/logo/      logo kaynakları (SVG): işaret, 16 px kesim, yazı, yatay kilit
+packaging/        Windows exe ve CUDA zip derleme betikleri (PyInstaller)
 tests/            pytest testleri
 docs/             plan ve görseller
 ```

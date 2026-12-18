@@ -46,7 +46,7 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
         "quiet": True, "no_warnings": True, "noplaylist": True,
     }
     # YouTube artık bir JS çalışma ortamı istiyor; pip'in kurduğu deno venv'de, PATH'te olmayabilir
-    deno = shutil.which("deno", path=str(Path(sys.executable).parent)) or shutil.which("deno")
+    deno = shutil.which("deno", path=os.pathsep.join([getattr(sys, "_MEIPASS", ""), str(Path(sys.executable).parent)])) or shutil.which("deno")
     if deno:
         opts["js_runtimes"] = {"deno": {"path": deno}}
     if cfg.cookies_file:
