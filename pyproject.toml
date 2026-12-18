@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "yt-dlp",
+    "yt-dlp[default]",
     "imageio-ffmpeg",
     "numpy",
     "anthropic",
@@ -17,6 +17,7 @@ dependencies = [
     "pyaudiowpatch; sys_platform == 'win32'",
     "mlx-whisper; sys_platform == 'darwin'",
     "sounddevice; sys_platform == 'darwin'",
+    "deno>=2.9.9",
 ]
 
 [project.scripts]
