@@ -1,147 +1,281 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/altyazai-horizontal-dark.svg">
-    <img src="assets/logo/altyazai-horizontal-color.svg" alt="AltyazAI" width="360">
-  </picture>
-</p>
+<div align="center">
 
-# AltyazAI
+<b>English</b> · <a href="README.tr.md">Türkçe</a>
 
-https://github.com/user-attachments/assets/545702ec-c5e9-4a37-95f6-fac399f48a70
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/altyazai-horizontal-dark.svg">
+  <img src="assets/logo/altyazai-horizontal-color.svg" alt="AltyazAI" width="380">
+</picture>
 
-İngilizce videolara Türkçe altyazı. İki modu var:
+<h3>Turkish subtitles for English videos</h3>
 
-- **İndirme modu:** Video bağlantısı, oynatma listesi/kanal bağlantısı ya da bilgisayarındaki bir video dosyasını ver, Türkçe altyazılı `.mkv` dosyası al. Altyazı videoya gömülür; oynatıcıdan açılıp kapatılabilir.
-- **Canlı mod:** Ekranda oynayan herhangi bir videoyu dinler, Türkçe altyazıyı ekranın altında şerit olarak gösterir.
+Drop in a file or paste a link and get the same video back with a Turkish subtitle track.<br>It runs on your own computer, and technical terms stay in English.
 
-Çeviri sırasında yapay zeka terimleri (machine learning, LLM, RAG, fine-tuning, embedding, prompt...) Türkçeleştirilmez, olduğu gibi İngilizce kalır.
+<a href="https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-293%20MB-0d9488?style=for-the-badge" alt="Download for Windows"></a> <a href="https://github.com/demirelmrtcn/AltyazAI/releases/latest"><img src="https://img.shields.io/github/v/release/demirelmrtcn/AltyazAI?style=for-the-badge&color=15181c&label=release" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-15181c?style=for-the-badge" alt="MIT"></a>
 
-![İndirme penceresi](docs/images/gui_indir.png)
-![Canlı altyazı şeridi](docs/images/overlay.png)
+<a href="docs/video/altyazai-en.mp4"><img src="docs/images/demo-en.webp" alt="A lecture video is dropped on AltyazAI and comes back with Turkish subtitles" width="860"></a>
 
-## Gereksinimler
+<sub>▶ Click the preview to open the video with sound</sub>
 
-- Python 3.11+ ve [uv](https://docs.astral.sh/uv/)
-- Çeviri için biri: yerel [Ollama](https://ollama.com) ya da Claude API anahtarı
-- **Windows:** NVIDIA GPU önerilir; yoksa CPU ile de çalışır (daha yavaş).
-- **macOS:** Apple Silicon (M1+) gerekir. Canlı mod için [BlackHole](https://existential.audio/blackhole/) sanal ses aygıtı:
-  1. `brew install blackhole-2ch`
-  2. Audio MIDI Setup'ta "Multi-Output Device" (Çoklu Çıkış Aygıtı) oluştur; BlackHole ve hoparlörünü işaretle.
-  3. Sistem ses çıkışını bu aygıta çevir.
+<a href="#get-started">Get started</a> · <a href="#what-it-does">What it does</a> · <a href="#how-it-works">How it works</a> · <a href="#guides">Guides</a> · <a href="#troubleshooting">Troubleshooting</a> · <a href="#limits">Limits</a>
 
-## İndir (Windows)
+</div>
 
-Python kurmadan kullanmak için [Releases](../../releases) sayfasından:
+| Original line | What you read |
+|---|---|
+| Backpropagation is just the chain rule. | **Backpropagation** aslında sadece **chain rule**. |
 
-1. `AltyazAI.exe` dosyasını indir ve çift tıkla (tek dosya, kurulum yok).
-2. NVIDIA ekran kartın varsa ayrıca `AltyazAI-CUDA.zip` dosyasını indir ve exe'nin yanına aç; `AltyazAI.exe` ile aynı yerde bir `cuda` klasörü olmalı. Bu klasör varsa GPU kendiliğinden kullanılır, yoksa CPU ile çalışır.
-3. Çeviri için [Ollama](https://ollama.com) ayrıca kurulmalı: `ollama pull gemma4:e4b`
-4. İlk çalıştırmada Whisper modeli indirilir; birkaç dakika sürebilir.
+## Get started
 
-## Kurulum (kaynaktan)
+Pick your setup.
 
-```
+<details open>
+<summary><b>🪟 Windows, no Python needed</b></summary>
+
+1. Download [`AltyazAI.exe`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI.exe) and double-click it. It is a single file with nothing to install.
+2. Install [Ollama](https://ollama.com) for the translation, then run `ollama pull gemma4:e4b`.
+3. Have an NVIDIA card? Also download [`AltyazAI-CUDA.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-CUDA.zip) (541 MB) and unzip it next to the exe, so that a `cuda` folder sits beside `AltyazAI.exe`. The GPU is then used automatically. Without it, the app runs on the CPU, more slowly.
+
+The first run downloads the Whisper model, which can take a few minutes.
+
+</details>
+
+<details>
+<summary><b>🐍 From source (Windows, macOS, Linux)</b></summary>
+
+You need Python 3.11+, [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) (or a Claude API key).
+
+```bash
 git clone https://github.com/demirelmrtcn/AltyazAI
 cd AltyazAI
 uv sync
 ollama pull gemma4:e4b
+uv run altyazai gui
 ```
 
-## Kullanım
+On Windows, `.venv\Scripts\altyazai-gui.exe` opens the app without a console window, so you can point a desktop shortcut at it.
 
+</details>
+
+<details>
+<summary><b>🍎 Extra steps for macOS</b></summary>
+
+You need Apple Silicon (M1 or newer). Live mode also needs the [BlackHole](https://existential.audio/blackhole/) virtual audio device:
+
+1. `brew install blackhole-2ch`
+2. In Audio MIDI Setup, create a Multi-Output Device and tick both BlackHole and your speakers.
+3. Set that device as the system sound output.
+
+Live mode has not been tested on macOS yet.
+
+</details>
+
+## What it does
+
+<table>
+<tr>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/drop-dark.png"><img src="docs/images/drop-light.png" alt="The drop screen: the input card turns into a video screen" width="400"></picture></td>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/queue-dark.png"><img src="docs/images/queue-light.png" alt="Three videos in the queue" width="400"></picture></td>
+</tr>
+<tr>
+<td valign="top"><b>Drop files or paste a link</b><br>Takes local videos, single links, playlists and channels. Your original file is never changed.</td>
+<td valign="top"><b>Queue several videos</b><br>They run one after another. If one fails, the rest continue.</td>
+</tr>
+<tr>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/live-dark.png"><img src="docs/images/live-light.png" alt="Live mode" width="400"></picture></td>
+<td width="50%" align="center"><img src="docs/images/overlay.png" alt="Live subtitle strip" width="400"></td>
+</tr>
+<tr>
+<td valign="top"><b>Subtitle whatever is playing</b><br>Live mode listens to the sound of your computer and translates it as it plays.</td>
+<td valign="top"><b>Read it at the bottom of the screen</b><br>The live translation appears in a strip over any window.</td>
+</tr>
+</table>
+
+- **One clean file.** You get a single `.mkv` whose Turkish track can be switched on and off. Video and audio are not re-encoded.
+- **Resumes.** If a job is interrupted, run the same source again and it continues from the last finished step.
+- **Songs.** When no speech is found, the app searches again for lyrics.
+
+The app's interface is in Turkish. The main labels are:
+
+| Label | Meaning | Label | Meaning |
+|---|---|---|---|
+| Videoyu indir | Download or add a video | Canlı altyazı | Live subtitles |
+| İndir | Start | Başlat / Durdur | Start / Stop |
+| Bekliyor | Waiting | İşleniyor | Working |
+| Bitti | Done | Kaldır | Remove |
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Link or file"] --> B["Whisper<br/>speech to text"]
+  B --> C["Ollama or Claude<br/>translation"]
+  G[("glossary.txt")] -. terms kept in English .-> C
+  C --> D[".mkv with a<br/>Turkish track"]
 ```
-uv run altyazai gui                      # arayüz (indirme, canlı mod, ayarlar)
-uv run altyazai indir "VIDEO_URL"        # Türkçe altyazılı mkv indir
-uv run altyazai indir "LISTE_URL" C:\Videolar\ders.mp4   # liste ve dosya karışık, sırayla işlenir
-uv run altyazai canli                    # ekrandaki videoya canlı altyazı
+
+With Ollama, both transcription and translation run on your machine. The Claude API is optional; if you choose it, the subtitle text is sent to Anthropic.
+
+## Guides
+
+<details>
+<summary><b>⌨️ Command line</b></summary>
+
+```bash
+uv run altyazai gui                                  # open the app
+uv run altyazai indir "VIDEO_URL"                    # one video
+uv run altyazai indir "PLAYLIST_URL" ./lecture.mp4   # mix links and files
+uv run altyazai canli                                # live subtitles
 ```
 
-Windows'ta `uv sync` sonrası arayüz konsol penceresi açmadan `.venv\Scripts\altyazai-gui.exe` ile de açılır; masaüstüne bu dosyanın kısayolunu koyabilirsin. Kısayola simge olarak `src\altyazai\assets\altyazai.ico` verilebilir.
+`indir` means "download" and `canli` means "live".
 
-Açılışta boş bir terminal penceresi de beliriyorsa uv, `.venv\Scripts\pythonw.exe` dosyasını konsollu başlatıcıyla oluşturmuştur (`python.exe` ile bayt bayt aynıdır). Python kurulumundaki pencereli başlatıcıyı üstüne kopyala:
+| Option for `indir` | What it does |
+|---|---|
+| `--out FOLDER` | Output folder |
+| `--provider ollama` or `anthropic` | Who translates |
+| `--model NAME` | Translation model |
+| `--cookies-browser firefox` | Read YouTube cookies from a browser |
+| `--cookies-file cookies.txt` | Use an exported cookie file |
+
+If any source fails, the others still run and the exit code is 1.
+
+</details>
+
+<details>
+<summary><b>📁 Where the files go</b></summary>
+
+- **Folder:** `~/Videos/AltyazAI` by default, `~/Movies/AltyazAI` on macOS.
+- **From a link:** saved as `<title> [<id>].mkv`. Running the same link again replaces that file.
+- **From a local file:** saved as `<name>.mkv`. If that name is taken, `<name> (Türkçe).mkv` is used, so nothing is overwritten.
+- **Existing subtitles:** kept. Turkish becomes the first and default track.
+- **Playlists and channels:** private and deleted videos are skipped. A `watch?v=...&list=...` link means only that one video.
+
+</details>
+
+<details>
+<summary><b>⏯️ Resuming a job</b></summary>
+
+Each job keeps its download, transcript and translated lines in a working folder. After an error or a shutdown, run the same source again: finished steps are skipped and translation continues from the group it reached. If you change the Whisper or translation model, only the affected step is redone.
+
+The folder is deleted when the job succeeds, and leftovers older than 7 days are cleaned up on the next run.
+
+| System | Working folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\AltyazAI\isler` |
+| macOS | `~/Library/Caches/AltyazAI/isler` |
+| Linux | `~/.cache/AltyazAI/isler` |
+
+If the working and output folders are on different disks, a `.altyazai-*.part` file is visible briefly while the result is copied.
+
+</details>
+
+<details>
+<summary><b>📖 Choosing which terms stay in English</b></summary>
+
+Edit `src/altyazai/glossary.txt`, one term per line. Upper and lower case do not matter. The list is a set of examples: the translator is also told to leave other technical terms alone.
+
+</details>
+
+<details>
+<summary><b>☁️ Translating with the Claude API</b></summary>
+
+In the settings, set the provider to "Claude API" and enter your key, or set the `ANTHROPIC_API_KEY` environment variable. On the command line, add `--provider anthropic`. A one-hour video costs roughly $0.02 with Haiku 5.5 (estimate).
+
+</details>
+
+<details>
+<summary><b>⚙️ Settings file</b></summary>
+
+The settings page covers the Ollama model, Whisper model, output folder and translation provider. They are stored in `config.json`:
+
+| System | Folder |
+|---|---|
+| Windows | `%APPDATA%\AltyazAI` |
+| macOS | `~/Library/Application Support/AltyazAI` |
+| Linux | `~/.config/AltyazAI` |
+
+</details>
+
+## Troubleshooting
+
+<details>
+<summary><b>YouTube says “Sign in to confirm you're not a bot”</b></summary>
+
+Give the app the cookies of your YouTube session:
+
+- **Firefox, Safari:** choose the browser under "Tarayıcı çerezleri" in the settings, or use `--cookies-browser firefox`.
+- **Chrome, Edge, Opera on Windows:** these encrypt their cookies, which causes "Failed to decrypt with DPAPI". With youtube.com open, export them using [Get cookies.txt LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY), then choose the file under "Çerez dosyası" or use `--cookies-file cookies.txt`.
+
+The cookies are only passed to yt-dlp. `cookies.txt` carries your login, so never share or commit it.
+
+</details>
+
+<details>
+<summary><b>The app says Ollama or the model is missing</b></summary>
+
+The app checks the translator before it starts. Make sure Ollama is running and the model is installed: `ollama pull gemma4:e4b`.
+
+</details>
+
+<details>
+<summary><b>An empty terminal window opens with the app (Windows, from source)</b></summary>
+
+uv created `pythonw.exe` with the console launcher. Replace it with the windowed one from your Python install:
 
 ```powershell
 $home_ = (Select-String .venv\pyvenv.cfg -Pattern '^home = (.*)').Matches.Groups[1].Value
 Copy-Item "$home_\Lib\venv\scripts\nt\venvwlauncher.exe" .venv\Scripts\pythonw.exe -Force
 ```
 
-İndirme modu çıktıyı varsayılan olarak `~/Videos/AltyazAI` (macOS: `~/Movies/AltyazAI`) klasörüne yazar: yalnız tek dosya, Türkçe altyazısı gömülü mkv (altyazı kanalı açılıp kapatılabilir). Bağlantıdan gelen videolar `<başlık> [<id>].mkv` adıyla kaydedilir.
+</details>
 
-### Yerel dosya, liste ve kuyruk
+<details>
+<summary><b>The live strip does not show over a full-screen video</b></summary>
 
-- **Yerel dosya:** Kaynak dosyaya dokunulmaz (değişmez, taşınmaz, kopyalanmaz). Çıktı `<ad>.mkv` olarak çıktı klasörüne yazılır; o ad doluysa (kaynak dosya çıktı klasöründeyse de) `<ad> (Türkçe).mkv`, sonra `<ad> (Türkçe 2).mkv` gibi boş bir ad seçilir, hiçbir dosyanın üstüne yazılmaz. (Bağlantıdan gelen videoda aynı adlı çıktı varsa üstüne yazılır.) Kaynağın kendi altyazıları korunur; Türkçe altyazı ilk ve varsayılan kanal olur. Video ve ses yeniden kodlanmaz.
-- **Oynatma listesi / kanal:** Bağlantıdaki videolar sırayla işlenir (özel ve silinmiş olanlar atlanır). `watch?v=...&list=...` bağlantısı yalnız o tek videodur.
-- **Kuyruk:** CLI'da birden çok kaynak verilebilir. Biri hata verirse diğerleri sürer; sonda kaç başarılı/başarısız olduğu yazılır, hata varsa çıkış kodu 1 olur.
-- **Arayüz:** Video ve ses dosyalarını pencereye sürükleyip bırakabilirsin; sürüklerken pencere bırakma ekranına dönüşür.
-- **Müzik videoları:** Konuşma algılanmayan videolarda şarkı sözleri ayrıca aranır. Sözler yoğun müzik altında yanlış duyulabilir.
-- **Ön kontrol:** İş başlamadan çeviri sağlayıcısı denetlenir (Ollama çalışıyor mu, model kurulu mu; Claude için anahtar var mı) ve eksikse ne yapılacağı söylenir.
+Some players in exclusive full screen hide other windows. Use windowed or borderless full screen.
 
-### Kaldığı yerden devam
+</details>
 
-Her iş, ara dosyalarını kalıcı bir çalışma klasöründe tutar: indirilen video, Whisper çıktısı ve çevrilen satırlar (grup grup). Bir hata ya da kapanmadan sonra aynı kaynağı yeniden çalıştırınca biten adımlar atlanır; çeviri kaldığı gruptan sürer, yarım indirme devam eder. Bir ayarı değiştirirsen (Whisper modeli, çeviri modeli) yalnız ilgili adım yenilenir. İş başarıyla bitince çalışma klasörü silinir; hata olursa kalır. 7 günden eski çalışma klasörleri bir sonraki çalıştırmada temizlenir.
+## Limits
 
-Çalışma klasörü: Windows `%LOCALAPPDATA%\AltyazAI\isler`, macOS `~/Library/Caches/AltyazAI/isler`, Linux `~/.cache/AltyazAI/isler`. Çıktı mkv önce çalışma klasöründe hazırlanır, bitince çıktı klasörüne taşınır; çıktı klasöründe yalnız sonuç mkv bulunur. Yalnız çalışma klasörü ile çıktı klasörü farklı disklerdeyse kopyalama sürerken kısa süre bir `.altyazai-*.part` dosyası görünür; program tam o sırada kapanırsa bu dosya bir sonraki çalıştırmada silinir.
+- Translation quality depends on the model. Small local models make mistakes now and then.
+- Lyrics can be misheard under loud music.
+- Live mode is untested on macOS.
 
-**Ayarlar** arayüzdeki "Ayarlar" sekmesinden ya da yapılandırma klasöründeki `config.json` dosyasından yapılır (Windows: `%APPDATA%\AltyazAI`, macOS: `~/Library/Application Support/AltyazAI`, Linux: `~/.config/AltyazAI`). Ollama modeli, Whisper modeli, çıktı klasörü ve çeviri sağlayıcı buradan değişir.
+## Project structure
 
-### Claude API (isteğe bağlı)
-
-Ollama yerine Claude ile çeviri: Ayarlar'da sağlayıcıyı "Claude API" yap, anahtarı gir ya da `ANTHROPIC_API_KEY` ortam değişkenini kullan. CLI'da `--provider anthropic`. Tahmini maliyet: 1 saatlik video Haiku 5.5 ile yaklaşık 0,02 $.
-
-### Sözlüğü özelleştirme
-
-Çevrilmeyecek terimler `src/altyazai/glossary.txt` içinde, satır başına bir terim. İstediğini ekle ya da çıkar; büyük/küçük harf fark etmez.
-
-### YouTube bot engeli
-
-YouTube bazen "Sign in to confirm you're not a bot" hatası verir. Çözüm, YouTube oturumunun çerezlerini yt-dlp'ye vermek:
-
-- **Firefox / Safari:** Ayarlar'da "Tarayıcı çerezleri" olarak seç (CLI: `--cookies-browser firefox`).
-- **Chrome / Edge / Opera (Windows):** Bu tarayıcılar çerezleri yt-dlp'nin açamayacağı şekilde şifreliyor ("Failed to decrypt with DPAPI" hatası). Çerezleri [Get cookies.txt LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY) eklentisiyle youtube.com açıkken `cookies.txt` olarak dışa aktar, Ayarlar'da "Çerez dosyası" olarak seç (CLI: `--cookies-file cookies.txt`).
-
-Çerezler yalnızca yt-dlp'ye verilir; `cookies.txt` dosyası oturumunu taşır, kimseyle paylaşma ve repoya koyma.
-
-## Klasör yapısı
+<details>
+<summary><b>Show the folders</b></summary>
 
 ```
 src/altyazai/
-  cli.py          komut satırı girişi
-  gui.py          PySide6 ana pencere (ana ekran, ayarlar)
-  gui_theme.py    açık/koyu tema renkleri, simgeler, yazı tipleri
-  gui_widgets.py  sekme düğmesi, ilerleme çubuğu, kuyruk listesi
-  config.py       kullanıcı ayarları (JSON), çalışma klasörünün yeri
-  pipeline.py     indirme modu: kaynak çözme (dosya/liste), ön kontrol, indir -> ses çöz -> çevir -> göm, devam kaydı
-  transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper)
-  translate.py    çeviri (Ollama / Claude) ve terim koruma
-  subtitles.py    srt/vtt okuma-yazma, satır bölme, mkv'ye gömme
-  live.py         canlı mod: ses -> konuşma bölütleme -> çeviri
-  capture.py      sistem sesi yakalama (WASAPI / BlackHole)
-  overlay.py      ekranın altındaki saydam altyazı şeridi
-  check.py        exe öz denetimi (AltyazAI.exe --check)
-  glossary.txt    İngilizce kalacak terimler
-  assets/         uygulama ikonu, logo, yazı tipleri (OFL)
-assets/logo/      logo kaynakları (SVG): işaret, 16 px kesim, yazı, yatay kilit
-packaging/        Windows exe ve CUDA zip derleme betikleri (PyInstaller)
-tests/            pytest testleri
-docs/             plan ve görseller
+  cli.py          command line entry point
+  gui.py          PySide6 main window (home, settings, queue, drag and drop)
+  gui_theme.py    light/dark colours, icons, fonts
+  gui_widgets.py  segmented switch, progress bar, queue list, drop screen
+  config.py       user settings (JSON), job folder location
+  pipeline.py     resolve source -> preflight -> download -> transcribe -> translate -> embed, resume
+  transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), song pass
+  translate.py    translation (Ollama / Claude) and term protection
+  subtitles.py    srt/vtt read and write, line splitting, embedding into mkv
+  live.py         live mode: audio -> speech segments -> translation
+  capture.py      system audio capture (WASAPI / BlackHole)
+  overlay.py      transparent subtitle strip at the bottom of the screen
+  check.py        self-check for the exe (AltyazAI.exe --check)
+  glossary.txt    terms that stay in English
+  assets/         app icon, logo, fonts (OFL)
+assets/logo/      logo sources (SVG)
+packaging/        build scripts for the Windows exe and CUDA zip (PyInstaller)
+tests/            pytest tests
+docs/             plan, images/ (README images), video/ (launch videos)
+README.md         English, README.tr.md Turkish
 ```
 
-## Bilinen sınırlar
+</details>
 
-- macOS'ta canlı mod henüz test edilmedi.
-- Tam ekran çalışan oynatıcılarda altyazı şeridi görünmeyebilir (pencereli/kenarlıksız tam ekran kullan).
-- Çeviri kalitesi seçilen modele bağlıdır; küçük yerel modeller ara sıra hata yapabilir.
+## Legal
 
-## Yasal not
+Videos are downloaded with [yt-dlp](https://github.com/yt-dlp/yt-dlp). You are responsible for having the right to download a video and for following the site's terms.
 
-Videoları indirmek için [yt-dlp](https://github.com/yt-dlp/yt-dlp) kullanılır. Bir içeriği indirme hakkı ve ilgili sitenin kullanım koşullarına uyum kullanıcının sorumluluğundadır.
-
-## Lisans
-
-MIT
-
----
-
-## English summary
-
-AltyazAI adds Turkish subtitles to English videos. **Download mode:** paste a video link, a playlist/channel link or a local video file (drag and drop in the GUI, several sources at once on the CLI) and get an `.mkv` with a toggleable embedded Turkish subtitle track; the source file is never modified, for local files an existing output is never overwritten (`name (Türkçe).mkv` is used instead; link downloads reuse the same `title [id].mkv` name), and the source's own subtitle tracks are kept. Interrupted jobs resume from a per-job working folder (download, transcription and translation groups are saved), which is deleted on success and after 7 days of inactivity. **Live mode:** captions whatever video is playing on screen via an overlay. Technical AI terms (LLM, RAG, fine-tuning, ...) are deliberately kept in English; the list is editable in `src/altyazai/glossary.txt`. Transcription uses Whisper (faster-whisper on Windows/Linux, mlx-whisper on Apple Silicon); translation uses a local Ollama model (`gemma4:e4b`) or, optionally, the Claude API. Setup: `uv sync`, `ollama pull gemma4:e4b`, then `uv run altyazai gui`. Live mode on macOS needs BlackHole and is untested. Downloading is subject to the source site's terms and your local law.
+Released under the [MIT license](LICENSE).
