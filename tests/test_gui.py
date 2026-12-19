@@ -14,6 +14,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
 from altyazai import config, gui, pipeline  # noqa: E402
+from altyazai import gui_widgets  # noqa: E402
 from altyazai.gui_widgets import ElidedLabel  # noqa: E402
 
 
@@ -183,22 +184,13 @@ def test_drop_files_on_input_box_enqueues_files_not_folders(env):
     env.fake.gate = threading.Event()
     m = _mime(f1, f2, d)
     QApplication.sendEvent(w.url, QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier))
-    assert w.card_dl.property("focused") is True
+    assert w.drop.isVisible() and w.drop.names == ["x.mp4", "y.mkv"]  # klasör sayılmaz
     QApplication.sendEvent(w.url, QDropEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier))
-    assert w.card_dl.property("focused") is False
+    assert not w.drop.isVisible()
     assert w.url.text() == ""
     assert [j.source for j in w.q.jobs] == [str(f1), str(f2)]
     env.fake.gate.set()
     wait_until(idle(w))
-
-
-def test_drop_only_folder_is_ignored(env):
-    w = env.win
-    m = _mime(env.tmp)
-    ev = QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier)
-    ev.setAccepted(False)
-    w.dragEnterEvent(ev)
-    assert not ev.isAccepted() and w.card_dl.property("focused") is not True
 
 
 def test_pick_files_button(env, monkeypatch):
@@ -474,3 +466,135 @@ def test_drag_move_uses_enter_result(env):
     assert mv.isAccepted()
     w.dragLeaveEvent(None)
     assert not w._drop_ok
+
+
+# ---------- sürükleme örtüsü ----------
+def _enter(w, *urls, text=None):
+    m = QMimeData()
+    if urls:
+        m.setUrls([QUrl.fromLocalFile(str(u)) for u in urls])
+    if text:
+        m.setText(text)
+    ev = QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier)
+    ev.setAccepted(False)
+    w.dragEnterEvent(ev)
+    mv = QDragEnterEvent(QPoint(6, 6), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier)
+    mv.setAccepted(False)
+    w.dragMoveEvent(mv)
+    return m, mv.isAccepted()
+
+
+@pytest.fixture
+def still(monkeypatch):
+    monkeypatch.setattr(gui_widgets, "motion_enabled", lambda: False)
+
+
+def _files(env, *names):
+    out = []
+    for n in names:
+        f = env.tmp / n
+        f.write_bytes(b"0")
+        out.append(f)
+    return out
+
+
+def test_overlay_valid_mixed_and_invalid(env, still):
+    w = env.win
+    ok, up, pdf = _files(env, "a.MP4", "b.FLAC", "c.pdf")
+    d = env.tmp / "klasor"
+    d.mkdir()
+    _, acc = _enter(w, ok)  # büyük harfli uzantı
+    assert acc and w.drop.isVisible() and not w.drop.invalid and w.drop.p == 1.0 and w.drop.names == ["a.MP4"]
+    w.dragLeaveEvent(None)
+    assert not w.drop.isVisible()
+    _, acc = _enter(w, ok, up, pdf, d)  # karışık: yalnız geçerliler
+    assert acc and w.drop.names == ["a.MP4", "b.FLAC"]
+    w.dragLeaveEvent(None)
+    for bad in ([pdf], [d], [pdf, d]):
+        _, acc = _enter(w, *bad)
+        assert not acc and w.drop.isVisible() and w.drop.invalid
+        w.dragLeaveEvent(None)
+    _, acc = _enter(w, text="seçili metin")  # URL yok
+    assert not acc and w.drop.invalid
+    w.dragLeaveEvent(None)
+    assert not w.drop.isVisible()
+
+
+def test_overlay_busy_flag_and_plain_text_names(env, still):
+    w = env.win
+    (f,) = _files(env, "a&amp;b.mp3")
+    _enter(w, f)
+    assert w.drop.busy is False and w.drop.names == ["a&amp;b.mp3"]  # düz metin: HTML yorumlanmaz
+    w.dragLeaveEvent(None)
+    env.fake.gate = threading.Event()
+    w._enqueue([("u", "u")])
+    wait_until(lambda: w.worker is not None)
+    _enter(w, f)
+    assert w.drop.busy is True
+    w.dragLeaveEvent(None)
+    env.fake.gate.set()
+    wait_until(idle(w))
+
+
+def test_overlay_closes_on_drop_and_drop_enqueues(env, still):
+    w = env.win
+    (f,) = _files(env, "z.wav")
+    env.fake.gate = threading.Event()
+    m, acc = _enter(w, f)
+    assert acc
+    w.dropEvent(QDropEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier))
+    assert not w.drop.isVisible() and [j.source for j in w.q.jobs] == [str(f)]
+    env.fake.gate.set()
+    wait_until(idle(w))
+
+
+def test_overlay_invalid_drop_adds_nothing(env, still):
+    w = env.win
+    (pdf,) = _files(env, "c.pdf")
+    m, acc = _enter(w, pdf)
+    assert not acc
+    ev = QDropEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier)
+    ev.setAccepted(False)
+    w.dropEvent(ev)
+    assert not ev.isAccepted() and not w.q.jobs and not w.drop.isVisible()
+
+
+def test_overlay_not_on_settings_or_live_tab(env, still):
+    w = env.win
+    (f,) = _files(env, "a.mp4")
+    w.seg.set_index(1)
+    w._sync_segment()
+    assert not _enter(w, f)[1] and not w.drop.isVisible()
+    w.seg.set_index(0)
+    w._show_page(1)
+    assert not _enter(w, f)[1] and not w.drop.isVisible()
+
+
+def test_overlay_animates_and_stays_while_mouse_is_still(env, monkeypatch):
+    """Fare kıpırdamazsa dragMove gelmez; örtü yine de bırakana/çıkana kadar açık kalır."""
+    w = env.win
+    monkeypatch.setattr(gui_widgets, "motion_enabled", lambda: True)
+    (f,) = _files(env, "a.mp4")
+    _enter(w, f)
+    assert w.drop.isVisible() and w.drop.p < 1.0
+    wait_until(lambda: w.drop.p == 1.0)
+    t = time.monotonic()
+    while time.monotonic() - t < 1.0:
+        QApplication.processEvents()
+    assert w.drop.isVisible() and w.drop.p == 1.0
+    w.dragLeaveEvent(None)
+    wait_until(lambda: not w.drop.isVisible())
+
+
+def test_overlay_theme_and_geometry_follow_window(env, still):
+    w = env.win
+    w._toggle_theme()
+    assert w.drop.t is gui.theme.tokens(w.cfg.theme)
+    w.resize(720, 650)
+    settle()
+    assert w.drop.geometry() == w.centralWidget().rect()
+    assert w.head.geometry().bottom() + 1 == 80
+
+
+def test_media_filter_from_same_constant():
+    assert all(f"*.{e}" in gui.MEDIA_FILTER for e in gui.MEDIA_EXTS) and gui.MEDIA_FILTER.endswith("Tüm dosyalar (*)")

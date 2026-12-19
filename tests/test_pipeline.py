@@ -420,3 +420,26 @@ def test_expand_retries_network_and_hints(monkeypatch):
     monkeypatch.setattr(P, "_extract", bot)
     with pytest.raises(RuntimeError, match="Ayarlar'dan tarayıcı çerezlerini seç"):
         P.expand("https://youtu.be/x", Config(), quiet)
+
+
+def test_empty_transcript_is_not_reused(env, tmp_path, monkeypatch):
+    """Boş yazıya dökme kaydı 'Yeniden dene'yi kalıcı olarak bozmasın."""
+    f = tmp_path / "sarki.mp4"
+    f.write_bytes(b"x")
+    real = P.transcribe
+    monkeypatch.setattr(P, "transcribe", lambda *a: [])
+    with pytest.raises(RuntimeError, match="bulunamadı"):
+        P.run(str(f), env.cfg, quiet)
+    monkeypatch.setattr(P, "transcribe", real)
+    assert P.run(str(f), env.cfg, quiet).exists()
+
+
+def test_vtt_with_only_sound_tags_falls_back_to_whisper(env, monkeypatch):
+    def dl(url, d, progress, cfg):
+        v, s = d / "Klip [id].mkv", d / "Klip [id].en.vtt"
+        v.write_bytes(b"v")
+        s.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:05.000\n[Music]\n", encoding="utf-8")
+        return v, s
+    monkeypatch.setattr(P, "_download", dl)
+    assert P.run("https://x/klip", env.cfg, quiet).exists()
+    assert env.transcribe == 1

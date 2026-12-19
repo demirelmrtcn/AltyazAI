@@ -72,7 +72,8 @@ Copy-Item "$home_\Lib\venv\scripts\nt\venvwlauncher.exe" .venv\Scripts\pythonw.e
 - **Yerel dosya:** Kaynak dosyaya dokunulmaz (değişmez, taşınmaz, kopyalanmaz). Çıktı `<ad>.mkv` olarak çıktı klasörüne yazılır; o ad doluysa (kaynak dosya çıktı klasöründeyse de) `<ad> (Türkçe).mkv`, sonra `<ad> (Türkçe 2).mkv` gibi boş bir ad seçilir, hiçbir dosyanın üstüne yazılmaz. (Bağlantıdan gelen videoda aynı adlı çıktı varsa üstüne yazılır.) Kaynağın kendi altyazıları korunur; Türkçe altyazı ilk ve varsayılan kanal olur. Video ve ses yeniden kodlanmaz.
 - **Oynatma listesi / kanal:** Bağlantıdaki videolar sırayla işlenir (özel ve silinmiş olanlar atlanır). `watch?v=...&list=...` bağlantısı yalnız o tek videodur.
 - **Kuyruk:** CLI'da birden çok kaynak verilebilir. Biri hata verirse diğerleri sürer; sonda kaç başarılı/başarısız olduğu yazılır, hata varsa çıkış kodu 1 olur.
-- **Arayüz:** Video dosyalarını pencereye sürükleyip bırakabilirsin.
+- **Arayüz:** Video ve ses dosyalarını pencereye sürükleyip bırakabilirsin; sürüklerken pencere bırakma ekranına dönüşür.
+- **Müzik videoları:** Konuşma algılanmayan videolarda şarkı sözleri ayrıca aranır. Sözler yoğun müzik altında yanlış duyulabilir.
 - **Ön kontrol:** İş başlamadan çeviri sağlayıcısı denetlenir (Ollama çalışıyor mu, model kurulu mu; Claude için anahtar var mı) ve eksikse ne yapılacağı söylenir.
 
 ### Kaldığı yerden devam

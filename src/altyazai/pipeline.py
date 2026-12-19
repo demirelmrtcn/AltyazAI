@@ -263,13 +263,13 @@ def _publish(src: Path, out: Path) -> None:
 def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str, float], None], job: Path) -> Path:
     """Altyazı (vtt ya da Whisper) -> çeviri -> srt -> mkv'ye gömme (job klasöründeki out.mkv'ye; yolu döner). Adımlar job klasöründe kaydedilir."""
     st = _load(job)
-    if vtt and vtt.exists():
+    segs = parse_vtt(vtt.read_text(encoding="utf-8")) if vtt and vtt.exists() else None
+    if segs:
         progress("Elle yazılmış İngilizce altyazı bulundu, ses çözümü atlanıyor", 0.2)
-        segs = parse_vtt(vtt.read_text(encoding="utf-8"))
-    else:
+    else:  # altyazı yok ya da yalnız [Music] gibi etiketler içeriyor
         segs = None
         tc = st.get("transcribe")
-        if isinstance(tc, dict) and tc.get("model") == cfg.whisper_model:
+        if isinstance(tc, dict) and tc.get("model") == cfg.whisper_model and tc.get("segs"):  # boş sonuç kayıt sayılmaz: yeniden denenir
             try:
                 segs = [Segment(a, b, t) for a, b, t in tc["segs"]]
                 progress("Yazıya dökme kayıttan alındı", 0.5)
@@ -284,7 +284,7 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
             _save(job, transcribe={"model": cfg.whisper_model, "segs": [[s.start, s.end, s.text] for s in segs]})
     segs = merge_sentences(segs)  # önce cümle bütünlüğü; satır bölme çeviriden sonra
     if not segs:
-        raise RuntimeError("Videoda konuşma bulunamadı.")
+        raise RuntimeError("Videoda İngilizce konuşma ya da şarkı sözü bulunamadı.")
 
     progress("Türkçeye çevriliyor", 0.5)
     texts = [s.text for s in segs]
