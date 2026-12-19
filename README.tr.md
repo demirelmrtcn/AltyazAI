@@ -13,7 +13,7 @@ Dosyayı bırak ya da bağlantıyı yapıştır, aynı videoyu Türkçe altyazı
 
 <a href="https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI.exe"><img src="https://img.shields.io/badge/WINDOWS%20%C4%B0%C3%87%C4%B0N%20%C4%B0ND%C4%B0R-293%20MB-0d9488?style=for-the-badge" alt="WINDOWS İÇİN İNDİR"></a> <a href="https://github.com/demirelmrtcn/AltyazAI/releases/latest"><img src="https://img.shields.io/github/v/release/demirelmrtcn/AltyazAI?style=for-the-badge&color=15181c&label=release" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-15181c?style=for-the-badge" alt="MIT"></a>
 
-<a href="docs/video/altyazai-tr.mp4"><img src="docs/images/demo-tr.webp" alt="Bir ders videosu AltyazAI'a bırakılıyor ve Türkçe altyazılı olarak geri geliyor" width="860"></a>
+<a href="https://cdn.jsdelivr.net/gh/demirelmrtcn/AltyazAI@v0.2.2/docs/video/altyazai-tr.mp4"><img src="docs/images/demo-tr.webp" alt="Bir ders videosu AltyazAI'a bırakılıyor ve Türkçe altyazılı olarak geri geliyor" width="860"></a>
 
 <sub>▶ Sesli video için önizlemeye tıkla</sub>
 
