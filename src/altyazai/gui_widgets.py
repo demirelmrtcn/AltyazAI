@@ -1,8 +1,9 @@
-"""GUI parçaları: segmentli denetim, ilerleme bloğu, tıklanabilir logo."""
+"""GUI parçaları: segmentli denetim, ilerleme bloğu, kuyruk listesi."""
 from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
+    QWidget,
 )
 
 
@@ -58,18 +59,27 @@ class Segmented(QFrame):
 
 
 class FocusRing(QObject):
-    """Giriş alanı odaktayken kartın kenarlığını vurgular (stylesheet [focused] özelliği)."""
+    """Giriş alanı odaktayken ya da kartın üstüne dosya sürüklenirken kartın kenarlığını vurgular (stylesheet [focused] özelliği)."""
 
     def __init__(self, field: QWidget, card: QWidget):
         super().__init__(card)
         self.card = card
+        self._focus = self._drag = False
         field.installEventFilter(self)
+
+    def set_drag(self, on: bool) -> None:
+        self._drag = on
+        self._apply()
+
+    def _apply(self) -> None:
+        self.card.setProperty("focused", self._focus or self._drag)
+        self.card.style().unpolish(self.card)
+        self.card.style().polish(self.card)
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.FocusIn, QEvent.FocusOut):
-            self.card.setProperty("focused", ev.type() == QEvent.FocusIn)
-            self.card.style().unpolish(self.card)
-            self.card.style().polish(self.card)
+            self._focus = ev.type() == QEvent.FocusIn
+            self._apply()
         return False
 
 
@@ -141,10 +151,10 @@ class ProgressBlock(QWidget):
         f = self.step.font()
         f.setLetterSpacing(QFont.AbsoluteSpacing, 0.72)  # .06em x 12 px
         self.step.setFont(f)
-        self.title = QLabel(objectName="stepTitle")
+        self.title = QLabel(objectName="stepTitle", textFormat=Qt.PlainText)
         self.pct = QLabel(objectName="pct", textFormat=Qt.RichText)
         self.bar = ShineBar()
-        self.detail = QLabel(objectName="detail")
+        self.detail = QLabel(objectName="detail", textFormat=Qt.PlainText)
         self.detail.setMinimumWidth(0)
         self.right = QLabel(objectName="detail", textFormat=Qt.RichText)
         self.right.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -190,14 +200,125 @@ class ProgressBlock(QWidget):
         self.detail.setText(detail)
         self.right.setText(remaining)
 
-    def show_done(self, path: str) -> None:
+    def show_done(self, detail: str, title: str = "Altyazı eklendi") -> None:
         self.bar.run(False)
         self.step.setText("TAMAMLANDI")
-        self.title.setText("Altyazı eklendi")
+        self.title.setText(title)
         self.bar.setValue(100)
         self._set_pct(100)
-        self.detail.setText(path)
+        self.detail.setText(detail)
         self.right.setText(self._open_link())
 
     def stop(self) -> None:
         self.bar.run(False)
+
+
+STATES = {"wait": "Bekliyor", "run": "İşleniyor", "done": "Bitti", "fail": "Başarısız"}
+
+
+class ElidedLabel(QLabel):
+    """Tek satır, düz metin; sığmayan metin "…" ile kısalır, tam metin tooltip'te. (Dış kaynaklı metin: RichText yok.)"""
+
+    def __init__(self, name: str):
+        super().__init__(objectName=name, textFormat=Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._full = ""
+
+    def set_full(self, text: str) -> None:
+        self._full = text
+        self.setToolTip(text)
+        self._elide()
+
+    def full(self) -> str:
+        return self._full
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self) -> None:
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, self.width()))
+
+
+class QueueList(QScrollArea):
+    """Sade kaydırılabilir iş listesi: başlık + durum; bekleyende "Kaldır", başarısızda "Yeniden dene"."""
+
+    remove = Signal(object)
+    retry = Signal(object)
+    ROW_H, GAP, MAX_ROWS = 48, 6, 3
+
+    def __init__(self):
+        super().__init__(objectName="queue")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget(objectName="queueBody")
+        self._lay = QVBoxLayout(body)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(self.GAP)
+        self.setWidget(body)
+        self._pending = None  # (kaydırma konumu, işlenen satır indeksi): zamanlayıcı bunu uygular
+        self._scrolled_to = None  # en son kendisine kaydırılan işlenen iş
+
+    def set_jobs(self, jobs: list) -> None:
+        """Satırları yeniden kurar; kaydırma konumu korunur, yeni işlenen satır görünür alana alınır."""
+        v = self._pending[0] if self._pending else self.verticalScrollBar().value()  # bekleyen yenileme varsa konum onunkidir
+        self._pending = (v, next((i for i, j in enumerate(jobs) if j.state == "run"), None))
+        self._run_job = next((j for j in jobs if j.state == "run"), None)
+        self._multi = len(jobs) > 1
+        while self._lay.count():
+            w = self._lay.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        for j in jobs:
+            self._lay.addWidget(self._row(j))
+        self._lay.addStretch()
+        n = min(len(jobs), self.MAX_ROWS)
+        self.setFixedHeight(max(n, 1) * self.ROW_H + max(n - 1, 0) * self.GAP)
+        QTimer.singleShot(0, self._restore)
+
+    def _restore(self) -> None:
+        """Satır konumları sabit olduğu için hesapla: (yerleşim henüz oturmadan da doğru çalışır)."""
+        if not self._pending:
+            return
+        v, idx = self._pending
+        self._pending = None
+        step, h, sb = self.ROW_H + self.GAP, self.viewport().height(), self.verticalScrollBar()
+        sb.setRange(0, max(0, (self._lay.count() - 1) * step - self.GAP - h))  # son öğe germe
+        if idx is not None and self._run_job is not self._scrolled_to:
+            self._scrolled_to = self._run_job
+            y = idx * step
+            v = y if y < v else y + self.ROW_H - h if y + self.ROW_H > v + h else v
+        sb.setValue(v)
+
+    def _row(self, job) -> QFrame:
+        row = QFrame(objectName="queueRow")
+        row.setFixedHeight(self.ROW_H)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(14, 0, 8, 0)
+        lay.setSpacing(8)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        title = ElidedLabel("rowTitle")
+        title.set_full(job.title)
+        col.addWidget(title)
+        if job.state == "fail" and self._multi:  # tek işte tam metin ana ekranda; satırda tekrar yok
+            err = ElidedLabel("rowErr")
+            err.set_full(job.error)
+            col.addWidget(err)
+        state = QLabel(STATES[job.state], objectName="rowState", textFormat=Qt.PlainText)
+        state.setProperty("state", job.state)
+        lay.addLayout(col, 1)
+        lay.addWidget(state)
+        acts = {"wait": [("Kaldır", self.remove)], "fail": [("Yeniden dene", self.retry), ("Kaldır", self.remove)]}
+        for label, sig in acts.get(job.state, []):
+            b = QPushButton(label, objectName="rowBtn")
+            b.setFixedHeight(32)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setAccessibleName(f"{label}: {job.title}")
+            if job.state == "fail":
+                b.setToolTip(job.error)
+            b.clicked.connect(lambda _=False, sig=sig: sig.emit(job))
+            lay.addWidget(b)
+        return row

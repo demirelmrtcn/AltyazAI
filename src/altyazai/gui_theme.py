@@ -28,6 +28,7 @@ ICONS = {
     "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     "gear": '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
     "chevron-left": '<path d="M15 6l-6 6 6 6"/>',
+    "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 }
 
 
@@ -125,6 +126,21 @@ QLineEdit:focus, QComboBox:focus {{ border: 1px solid {t['focus']}; }}
 #pick:hover {{ background: {t['hover']}; }}
 #pick:focus {{ border: 1px solid {t['focus']}; }}
 QComboBox {{ padding: 0 10px; }}
+/* kuyruk listesi */
+QScrollArea#queue, #queueBody {{ background: transparent; border: 0; }}
+QScrollBar:vertical {{ width: 8px; background: transparent; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {t['border']}; border-radius: 4px; min-height: 24px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+#queueRow {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; }}
+#rowTitle {{ font-size: 13px; }}
+#rowErr {{ font-size: 12px; color: {t['error']}; }}
+#rowState {{ font-size: 12px; color: {t['muted']}; }}
+#rowState[state="run"] {{ color: {t['text']}; font-weight: 600; }}
+#rowState[state="done"] {{ color: {t['link']}; }}
+#rowState[state="fail"] {{ color: {t['error']}; }}
+#rowBtn {{ background: transparent; color: {t['link']}; font-size: 13px; font-weight: 500; border-radius: 8px; padding: 0 8px; }}
+#rowBtn:hover {{ background: {t['hover']}; color: {t['link_hover']}; }}
 QComboBox::drop-down {{ border: 0; width: 24px; }}
 QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}
 QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border']};

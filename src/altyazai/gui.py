@@ -1,9 +1,10 @@
 """Ana pencere: tek pencere, ana ekran (indir / canlı altyazı) ve ayarlar ekranı."""
+import html
 import os
 import subprocess
 import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QSize, QThread, Qt, Signal
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from . import gui_theme as theme
 from .config import Config
-from .gui_widgets import FocusRing, ProgressBlock, Segmented
+from .gui_widgets import FocusRing, ProgressBlock, QueueList, Segmented
 from .live import LiveSession
 from .overlay import Overlay
 
@@ -35,10 +36,12 @@ def step_of(frac: float) -> int:
     return 1 if frac < 0.2 else 2 if frac < 0.5 else 3 if frac < 0.95 else 4
 
 
-def fmt_remaining(elapsed: float, pct: int) -> str:
-    if pct <= 3:
+def fmt_remaining(elapsed: float, pct: int, start_pct: int = 0) -> str:
+    """Kalan süre: geçen süre, işin ilk kesrinden (devam eden işte >0) bu yana alınan yola göre ölçeklenir."""
+    done = pct - start_pct
+    if done <= 3:
         return ""
-    s = round(elapsed * (100 - pct) / pct)
+    s = round(elapsed * (100 - pct) / done)
     return f"Kalan ~{s // 60} dk {s % 60} sn" if s >= 60 else f"Kalan ~{s} sn"
 
 
@@ -57,6 +60,74 @@ def short_path(p: str) -> str:
     return ("~" + p[len(home):] if p.startswith(home) else p).replace("\\", "/")
 
 
+def clean_input(text: str) -> str:
+    """Giriş kutusu metni: boşlukları ve Windows'tan yapıştırılan tırnakları ("C:\\...") temizler."""
+    t = text.strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
+        t = t[1:-1].strip()
+    return t
+
+
+def is_local(source: str) -> bool:
+    from . import pipeline  # tembel: pipeline ağır modüller çeker
+
+    try:
+        return bool(pipeline.is_local(source))
+    except Exception:
+        return False
+
+
+@dataclass(eq=False)
+class Job:
+    source: str
+    title: str
+    state: str = "wait"  # wait | run | done | fail
+    error: str = ""
+    path: str = ""
+
+
+class JobQueue:
+    """Sıralı iş listesi (Qt'siz): tek seferde bir iş, ekleme/kaldırma/yeniden deneme kuralları."""
+
+    def __init__(self):
+        self.jobs: list[Job] = []
+
+    def busy(self) -> bool:
+        return any(j.state in ("wait", "run") for j in self.jobs)
+
+    def add(self, pairs: list[tuple[str, str]]) -> int:
+        """(kaynak, başlık) çiftlerini ekler; bekleyen/işlenen aynı kaynak atlanır, eski başarısız kopya yenisiyle değişir."""
+        if not self.busy():  # boştayken: bitmiş eski liste temizlenir, başarısızlar kalır
+            self.jobs = [j for j in self.jobs if j.state != "done"]
+        n = 0
+        for source, title in pairs:
+            if any(j.source == source and j.state in ("wait", "run") for j in self.jobs):
+                continue
+            self.jobs = [j for j in self.jobs if not (j.source == source and j.state == "fail")]
+            self.jobs.append(Job(source, title))
+            n += 1
+        return n
+
+    def next_waiting(self) -> Job | None:
+        return next((j for j in self.jobs if j.state == "wait"), None)
+
+    def remove(self, job: Job) -> None:
+        if job.state in ("wait", "fail"):
+            self.jobs.remove(job)
+
+    def retry(self, job: Job) -> None:
+        if job.state != "fail":
+            return
+        if any(j.source == job.source and j.state in ("wait", "run") for j in self.jobs):
+            self.jobs.remove(job)  # aynı kaynak zaten sırada
+        else:
+            job.state, job.error = "wait", ""
+
+    def counts(self) -> tuple[int, int]:
+        """(biten, başarısız)"""
+        return (sum(j.state == "done" for j in self.jobs), sum(j.state == "fail" for j in self.jobs))
+
+
 class DownloadWorker(QThread):
     progress = Signal(str, float)
     done = Signal(str)
@@ -72,7 +143,26 @@ class DownloadWorker(QThread):
 
             self.done.emit(str(run(self.url, self.cfg, lambda s, f: self.progress.emit(s, f))))
         except Exception as e:
-            self.failed.emit(str(e))
+            self.failed.emit(str(e) or type(e).__name__)
+
+
+class ExpandWorker(QThread):
+    """Bağlantıyı (oynatma listesi olabilir) arka planda videolara açar; ağ çağrısı yapabilir."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, source: str, cfg: Config):
+        super().__init__()
+        self.source, self.cfg = source, cfg
+
+    def run(self):
+        try:
+            from .pipeline import expand
+
+            self.done.emit(list(expand(self.source, self.cfg)))
+        except Exception as e:
+            self.failed.emit(str(e) or type(e).__name__)
 
 
 def _field(label: str, w: QWidget) -> QWidget:
@@ -104,12 +194,25 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("AltyazAI")
         self.setWindowIcon(theme.app_icon())
+        self.setAcceptDrops(True)
         self.cfg = Config.load()
         self.session: LiveSession | None = None
         self.overlay = Overlay()
         self.worker: DownloadWorker | None = None
+        self.q = JobQueue()
+        self.expander: ExpandWorker | None = None
+        self._expand_q: list[str] = []  # incelenmeyi bekleyen bağlantılar (sırayla, tek seferde biri)
+        self._expand_res: tuple | None = None
+        self._expand_src = ""
+        self._step1 = STEP_TITLES[0]
+        self._first = 0.0
         self._link = "#0f766e"
         self._prog_on = False  # ilerleme / bitti bloğu görünür mü
+        self.cur: Job | None = None
+        self._closing = False
+        self._fail_msg = ""  # kuyruk durduğunda gösterilecek son hata (tam metin)
+        self._last_path = ""  # son biten işin çıktı yolu
+        self._drop_ok = False
         self._t0 = 0.0
         self._last_frac = 0.0
         self.stack = QStackedWidget()
@@ -142,6 +245,7 @@ class MainWindow(QMainWindow):
         self.gear_btn.setIcon(theme.icon("gear", t["muted"]))
         self.back_btn.setIcon(theme.icon("chevron-left", t["muted"]))
         self.link_icon.setPixmap(theme.icon("link", t["icon_link"], 18).pixmap(18, 18))
+        self.pick_btn.setIcon(theme.icon("folder", t["muted"]))
         r, g, b, a = t["shadow"]
         self.shadow.setColor(QColor(r, g, b, a))
         self.prog.set_colors(t)
@@ -187,16 +291,20 @@ class MainWindow(QMainWindow):
 
         # indirme kartı
         self.link_icon = QLabel()
-        self.url = QLineEdit(objectName="urlInput", placeholderText="Bağlantıyı yapıştır")
+        self.url = QLineEdit(objectName="urlInput", placeholderText="Bağlantı yapıştır ya da dosya sürükle")
         self.url.setFixedHeight(44)
-        self.url.setAccessibleName("Video bağlantısı")
-        self.url.returnPressed.connect(self._start_download)
+        self.url.setAccessibleName("Video bağlantısı ya da dosya yolu")
+        self.url.setAcceptDrops(False)  # QLineEdit bırakılan dosyayı metin olarak yutmasın: pencere işler
+        self.url.returnPressed.connect(self._submit)
+        self.url.textChanged.connect(self._sync_btn_text)
+        self.pick_btn = self._icon_btn("Dosya seç", self._pick_files)
+        self.pick_btn.setAccessibleName("Dosya seç")
         self.dl_btn = QPushButton("İndir", objectName="primary")
         self.dl_btn.setFixedHeight(44)
         self.dl_btn.setCursor(Qt.PointingHandCursor)
-        self.dl_btn.clicked.connect(self._start_download)
-        self.card_dl = self._card(self.link_icon, self.url, self.dl_btn)
-        FocusRing(self.url, self.card_dl)
+        self.dl_btn.clicked.connect(self._submit)
+        self.card_dl = self._card(self.link_icon, self.url, self.pick_btn, self.dl_btn)
+        self.ring = FocusRing(self.url, self.card_dl)
         self.shadow = QGraphicsDropShadowEffect(blurRadius=24, xOffset=0, yOffset=6)
         self.card_dl.setGraphicsEffect(self.shadow)
 
@@ -214,7 +322,11 @@ class MainWindow(QMainWindow):
         self.meta.setWordWrap(True)
         self.meta.linkActivated.connect(lambda _: self._pick_dir())
         self.prog = ProgressBlock()
-        self.prog.link_clicked.connect(lambda: open_folder(self.cfg.out_dir))
+        self.prog.link_clicked.connect(lambda: open_folder(str(Path(self._last_path).parent) if self._last_path else self.cfg.out_dir))
+        self.busy_lbl = QLabel("Bağlantı inceleniyor…", objectName="meta", alignment=Qt.AlignCenter, textFormat=Qt.PlainText)
+        self.qlist = QueueList()
+        self.qlist.remove.connect(self._remove_job)
+        self.qlist.retry.connect(self._retry_job)
         self._refresh_meta()
 
         col = QVBoxLayout()
@@ -223,8 +335,10 @@ class MainWindow(QMainWindow):
         col.addWidget(self.h1)
         col.addWidget(self.card_dl)
         col.addWidget(self.card_live)
+        col.addWidget(self.busy_lbl)
         col.addWidget(self.meta)
         col.addWidget(self.prog)
+        col.addWidget(self.qlist)
         body = QVBoxLayout()
         body.setContentsMargins(56, 0, 56, 50)
         body.addStretch(1)
@@ -248,7 +362,8 @@ class MainWindow(QMainWindow):
         return card
 
     def _set_meta(self, text: str, error: bool = False):
-        self.meta.setText(text)
+        """error=True: dış kaynaklı düz metin, HTML olarak yorumlanmaz (satır sonları korunur)."""
+        self.meta.setText(html.escape(text).replace("\n", "<br>") if error else text)
         self.meta.setProperty("error", error)
         self.meta.style().unpolish(self.meta)
         self.meta.style().polish(self.meta)
@@ -263,8 +378,27 @@ class MainWindow(QMainWindow):
         self.h1.setText("Hangi videoyu Türkçe izlemek istersin?" if dl else "Ekrandaki videoya canlı Türkçe altyazı")
         self.card_dl.setVisible(dl)
         self.card_live.setVisible(not dl)
-        self.meta.setVisible(dl and not self._prog_on)
+        busy = bool(self.expander or self._expand_q)
+        self.busy_lbl.setVisible(dl and busy)
+        self.meta.setVisible(dl and not busy and (not self._prog_on or bool(self._fail_msg)))
         self.prog.setVisible(dl and self._prog_on)
+        done, fail = self.q.counts()
+        self.qlist.setVisible(dl and (len(self.q.jobs) > 1 or fail > 0))
+        self._fit()
+
+    def _col_widgets(self):
+        return [self.seg, self.h1, self.card_dl, self.card_live, self.busy_lbl, self.meta, self.prog, self.qlist]
+
+    def _fit(self):
+        """Ana ekran liste/ek satırla uzayabilir: en küçük yükseklik içeriğe göre (en az MAIN_SIZE); sığmıyorsa pencere büyür."""
+        if self.stack.currentIndex():
+            return
+        w = self.width() - 112  # yan boşluklar 56+56
+        hs = [(x.heightForWidth(w) if x.hasHeightForWidth() else max(x.sizeHint().height(), x.minimumHeight())) for x in self._col_widgets() if not x.isHidden()]
+        old, need = self.minimumHeight(), max(MAIN_SIZE[1], 80 + 50 + sum(hs) + 22 * (len(hs) - 1))  # başlık 80, alt boşluk 50, aralık 22
+        self.setMinimumHeight(need)
+        if self.height() < need or (self.height() == old and need < old):
+            self.resize(self.width(), need)
 
     def _show_page(self, i: int):
         self.stack.setCurrentIndex(i)
@@ -392,7 +526,9 @@ class MainWindow(QMainWindow):
         self._show_page(0)
 
     def _error(self, msg: str):
-        QMessageBox.critical(self, "AltyazAI", msg)
+        box = QMessageBox(QMessageBox.Critical, "AltyazAI", msg, parent=self)
+        box.setTextFormat(Qt.PlainText)  # hata metni HTML sayılmasın
+        box.exec()
 
     def _pick_into(self, edit: QLineEdit):
         d = QFileDialog.getExistingDirectory(self, "Çıktı klasörü", edit.text())
@@ -412,48 +548,182 @@ class MainWindow(QMainWindow):
             self.cfg = replace(self.cfg, out_dir=d)
             self._refresh_meta()
 
-    # ---------- indirme ----------
-    def _start_download(self):
-        if self.worker and self.worker.isRunning():
+    # ---------- giriş: bağlantı / dosya ----------
+    def _sync_btn_text(self):
+        self.dl_btn.setText("Altyazı ekle" if is_local(clean_input(self.url.text())) else "İndir")
+
+    def _submit(self):
+        text = clean_input(self.url.text())
+        if not text:
+            return self._error("Lütfen bir video bağlantısı ya da dosya yolu girin.")
+        self.url.clear()
+        if is_local(text):
+            self._enqueue([(os.path.abspath(real_path(text)), Path(text).name)])  # C:/a ile C:\\a aynı iş
+        else:  # bağlantı oynatma listesi olabilir: ağ gerekir, arka planda açılır
+            self._expand_q.append(text)
+            self._expand_next()
+
+    def _pick_files(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Video seç", "", "Video dosyaları (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mp3 *.wav);;Tüm dosyalar (*)")
+        self._enqueue([(os.path.abspath(f), Path(f).name) for f in files])
+
+    # sürükle-bırak: pencerenin her yerinde; yalnız ana ekran + indirme sekmesi, klasörler yok sayılır
+    @staticmethod
+    def _dropped(ev) -> list[str]:
+        return [os.path.abspath(p) for u in ev.mimeData().urls() if (p := u.toLocalFile()) and Path(p).is_file()]
+
+    def dragEnterEvent(self, ev):  # dosya denetimi yalnız burada; dragMove sonucu kullanır
+        self._drop_ok = self.stack.currentIndex() == 0 and self.seg.index() == 0 and bool(self._dropped(ev))
+        if self._drop_ok:
+            ev.acceptProposedAction()
+            self.ring.set_drag(True)
+
+    def dragMoveEvent(self, ev):
+        if self._drop_ok:
+            ev.acceptProposedAction()
+
+    def dragLeaveEvent(self, ev):
+        self._drop_ok = False
+        self.ring.set_drag(False)
+
+    def dropEvent(self, ev):
+        self._drop_ok = False
+        self.ring.set_drag(False)
+        files = self._dropped(ev)
+        if files:
+            ev.acceptProposedAction()
+            self._enqueue([(f, Path(f).name) for f in files])
+
+    # ---------- bağlantı inceleme (oynatma listesi) ----------
+    def _expand_next(self):
+        if self.expander or not self._expand_q or self._closing:
             return
-        url = self.url.text().strip()
-        if not url:
-            return self._error("Lütfen bir video bağlantısı girin.")
-        self.dl_btn.setEnabled(False)
-        self.url.setEnabled(False)
+        self._expand_src = self._expand_q.pop(0)
+        self._expand_res = None
+        self.expander = w = ExpandWorker(self._expand_src, self.cfg)
+        w.done.connect(lambda items: setattr(self, "_expand_res", ("ok", items)))
+        w.failed.connect(lambda msg: setattr(self, "_expand_res", ("err", msg)))
+        w.finished.connect(self._expand_finished)
+        w.start()
+        self._sync_segment()
+
+    def _expand_finished(self):
+        """İş parçacığı bitti: sonucu işle (iletişim kutuları burada), sonra sıradaki bağlantıya geç."""
+        if self._closing:  # kapatma sorusu açık: sonuç "Hayır"da işlenir
+            return
+        self.expander.wait()
+        kind, val = self._expand_res or ("err", "Bağlantı incelenemedi.")
+        if kind == "ok" and not val:
+            kind, val = "err", "Bu bağlantıda video bulunamadı."
+        if kind == "err":
+            if not self.url.text().strip():
+                self.url.setText(self._expand_src)
+            self._error(val)
+        elif len(val) == 1 or QMessageBox.question(
+            self, "AltyazAI",
+            f"Bu bağlantıda {len(val)} video var. Hepsi kuyruğa eklensin mi? Uzun sürebilir ve çok yer kaplayabilir.",
+        ) == QMessageBox.Yes:
+            self._enqueue([(i.source, i.title) for i in val])
+        self.expander = None
+        self._expand_next()
+        self._sync_segment()
+
+    # ---------- kuyruk ----------
+    def _enqueue(self, pairs: list[tuple[str, str]]):
+        if self.q.add(pairs):
+            self._refresh_list()
+            self._pump()
+
+    def _refresh_list(self):
+        self.qlist.set_jobs(self.q.jobs)
+        self._sync_segment()
+
+    def _remove_job(self, job: Job):
+        self.q.remove(job)
+        if not self.worker and not self.q.next_waiting():  # boşta: ekranı kalan işlere göre yeniden kur
+            self._show_summary()
+        self._refresh_list()
+
+    def _retry_job(self, job: Job):
+        self.q.retry(job)
+        self._refresh_list()
+        self._pump()
+
+    def _pump(self):
+        """Sıradaki bekleyen işi başlatır (tek seferde bir iş; ayarlar şimdi okunur)."""
+        job = self.q.next_waiting()
+        if self.worker or not job or self._closing:
+            return
+        job.state, self.cur = "run", job
+        self._fail_msg = ""
+        self._step1 = "Video hazırlanıyor" if is_local(job.source) else STEP_TITLES[0]
         self._t0 = time.monotonic()
         self._prog_on = True
         self._last_frac = 0.0
-        self.prog.update_state(1, STEP_TITLES[0], 0, "", "")
-        self._sync_segment()
-        self.worker = DownloadWorker(url, self.cfg)
-        self.worker.progress.connect(self._progress)
-        self.worker.done.connect(self._download_done)
-        self.worker.failed.connect(self._download_failed)
-        self.worker.start()
+        self._first = None
+        self.prog.update_state(1, self._step1, 0, "", "")
+        self.worker = w = DownloadWorker(job.source, self.cfg)
+        w.progress.connect(self._progress)
+        w.done.connect(self._job_done)
+        w.failed.connect(self._job_failed)
+        w.finished.connect(self._worker_finished)
+        self._refresh_list()
+        w.start()
 
     def _progress(self, stage: str, frac: float):
+        if self._first is None:
+            self._first = frac
         if frac < self._last_frac:  # geri gitme: yalnız ayrıntı metni güncellenir
             self.prog.detail.setText(stage)
             return
         self._last_frac = frac
         pct = int(frac * 100)
         step = step_of(frac)
-        self.prog.update_state(step, STEP_TITLES[step - 1], pct, stage, fmt_remaining(time.monotonic() - self._t0, pct))
+        title = self._step1 if step == 1 else STEP_TITLES[step - 1]
+        remaining = fmt_remaining(time.monotonic() - self._t0, pct, int(self._first * 100))
+        self.prog.update_state(step, title, pct, stage, remaining)
 
-    def _end_download(self):
-        self.dl_btn.setEnabled(True)
-        self.url.setEnabled(True)
+    def _job_done(self, path: str):
+        self.cur.state, self.cur.path = "done", path
+        self._last_path = path
 
-    def _download_done(self, path: str):
-        self._end_download()
-        self.prog.show_done(path)
+    def _job_failed(self, msg: str):
+        self.cur.state, self.cur.error = "fail", msg
 
-    def _download_failed(self, msg: str):
-        self._end_download()
+    def _worker_finished(self):
+        """İş parçacığı gerçekten bitti (sinyaller sıralı geldi): sıradakine geç ya da özeti göster."""
+        self.worker.wait()
+        self.worker = None
+        if self.cur and self.cur.state == "run":  # sinyal vermeden bitti: "İşleniyor"da kalmasın
+            self.cur.state, self.cur.error = "fail", "İşlem beklenmedik şekilde sona erdi."
+        self._refresh_list()
+        if self.q.next_waiting():
+            return self._pump()
+        self._show_summary()
+
+    def _show_summary(self):
+        """Kuyruk durdu: özet bloğu + (başarısız varsa) son hatanın tam metni; liste boşaldıysa başlangıç hali."""
+        done, fail = self.q.counts()
+        total = len(self.q.jobs)
+        failed = [j for j in self.q.jobs if j.state == "fail"]
         self.prog.stop()
-        self._prog_on = False
-        self._set_meta(f"İşlem başarısız oldu: {msg}", error=True)
+        if failed:
+            last = failed[-1]
+            self._fail_msg = f"İşlem başarısız oldu: {last.error}" if total == 1 else f"“{last.title}” işlenemedi: {last.error}"
+            self._set_meta(self._fail_msg, error=True)
+        else:
+            self._fail_msg = ""
+            self._refresh_meta()
+        if done == 0:
+            self._prog_on = False
+        else:
+            self._prog_on = True
+            if total == 1:
+                self.prog.show_done(self._last_path)
+            else:
+                folder = short_path(str(Path(self._last_path).parent)) if self._last_path else short_path(self.cfg.out_dir)
+                self.prog.show_done(folder, f"{done} video hazır" + (f", {fail} başarısız" if fail else ""))
         self._sync_segment()
 
     # ---------- canlı ----------
@@ -485,13 +755,25 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, e):
-        worker = getattr(self, "worker", None)
-        if worker and worker.isRunning():
-            if QMessageBox.question(self, "AltyazAI", "İndirme sürüyor. Kapatırsanız iptal edilir. Kapatılsın mı?") != QMessageBox.Yes:
+        if self.worker or self.expander or self.q.next_waiting() or self._expand_q:
+            self._closing = True  # soru açıkken yeni iş/inceleme başlamasın
+            if QMessageBox.question(
+                self, "AltyazAI",
+                "Yarım kalan iş var. Kapatırsanız durdurulur; aynı video yeniden eklenince kaldığı yerden sürer. Kapatılsın mı?",
+            ) != QMessageBox.Yes:
+                self._closing = False  # soru sırasında biten iş olduysa kuyruk kaldığı yerden sürer
+                if self.expander and not self.expander.isRunning():
+                    self._expand_finished()
+                self._pump()
+                self._expand_next()
                 return e.ignore()
-            if not worker.wait(2000):
-                worker.terminate()
-                worker.wait(500)
+        self._closing = True  # kuyruktaki geç olaylar yeni iş başlatmasın
+        self._expand_q.clear()
+        for t in [t for t in (self.worker, self.expander) if t]:  # liste soru sonrası yeniden alınır
+            t.blockSignals(True)  # geç gelen sinyal yok edilmiş pencereye ulaşmasın
+            if not t.wait(2000):
+                t.terminate()
+                t.wait(500)
         if self.session:
             self.session.stop()
             self.session.wait(2)

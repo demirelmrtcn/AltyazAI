@@ -109,11 +109,14 @@ def _group(texts: list[str], context: list[str], cfg: Config) -> list[str]:
     return _group(texts[:h], context, cfg) + _group(texts[h:], context + texts[:h], cfg)
 
 
-def translate(texts: list[str], cfg: Config, on_progress=None) -> list[str]:
-    result: list[str] = []
-    for i in range(0, len(texts), GROUP):
+def translate(texts: list[str], cfg: Config, on_progress=None, resume: list[str] | None = None, checkpoint=None) -> list[str]:
+    """resume: önceki turda çevrilmiş ilk satırlar (GROUP katı); checkpoint(result) her grup bitince çağrılır."""
+    result: list[str] = list(resume or [])
+    for i in range(len(result), len(texts), GROUP):
         chunk = texts[i:i + GROUP]
         result += _group(chunk, texts[max(0, i - CONTEXT):i], cfg)
+        if checkpoint:
+            checkpoint(list(result))
         if on_progress:
             on_progress(len(result), len(texts))
     for i, (src, tr) in enumerate(zip(texts, result)):

@@ -18,6 +18,17 @@ def config_dir() -> Path:
     return base / "AltyazAI"
 
 
+def cache_dir() -> Path:
+    """Yarım kalan işlerin çalışma klasörleri (kaldığı yerden devam için)."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return base / "AltyazAI" / "isler"
+
+
 @dataclass
 class Config:
     provider: str = "ollama"  # "ollama" | "anthropic"
