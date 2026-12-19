@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QThread, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
@@ -16,10 +16,13 @@ from PySide6.QtWidgets import (
 
 from . import gui_theme as theme
 from .config import Config
-from .gui_widgets import FocusRing, ProgressBlock, QueueList, Segmented
+from .gui_widgets import DropOverlay, FocusRing, ProgressBlock, QueueList, Segmented
 from .live import LiveSession
 from .overlay import Overlay
 
+MEDIA_EXTS = frozenset(
+    "mp4 mkv webm mov avi m4v ts m2ts mts flv wmv mpg mpeg 3gp ogv mp3 wav m4a aac flac ogg opus wma".split())
+MEDIA_FILTER = "Video ve ses dosyaları (" + " ".join(f"*.{e}" for e in sorted(MEDIA_EXTS)) + ");;Tüm dosyalar (*)"
 MAIN_SIZE, SETTINGS_SIZE = (720, 480), (720, 600)
 STEP_TITLES = ("Video indiriliyor", "Yazıya dökülüyor", "Türkçeye çevriliyor", "Altyazı gömülüyor")
 
@@ -223,6 +226,7 @@ class MainWindow(QMainWindow):
         QVBoxLayout(root).setContentsMargins(0, 0, 0, 0)
         root.layout().addWidget(self.stack)
         self.setCentralWidget(root)
+        self.drop = DropOverlay(root)
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.cfg.theme == "system" and self._apply_theme())
         self._apply_theme()
         self._show_page(0)
@@ -249,6 +253,7 @@ class MainWindow(QMainWindow):
         r, g, b, a = t["shadow"]
         self.shadow.setColor(QColor(r, g, b, a))
         self.prog.set_colors(t)
+        self.drop.set_colors(t)
         for sg in (self.seg, self.provider, self.theme_seg):
             sg.set_shadow(not dark)
         self._link = t["link"]
@@ -277,7 +282,7 @@ class MainWindow(QMainWindow):
         self.brand = QLabel(objectName="brandText")
         self.theme_btn = self._icon_btn("", self._toggle_theme)
         self.gear_btn = self._icon_btn("Ayarlar", lambda: self._show_page(1))
-        head = QHBoxLayout()
+        self.head = head = QHBoxLayout()
         head.setContentsMargins(24, 18, 24, 18)
         head.setSpacing(4)
         head.addWidget(self.brand)
@@ -565,32 +570,47 @@ class MainWindow(QMainWindow):
 
     def _pick_files(self):
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Video seç", "", "Video dosyaları (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mp3 *.wav);;Tüm dosyalar (*)")
+            self, "Video seç", "", MEDIA_FILTER)
         self._enqueue([(os.path.abspath(f), Path(f).name) for f in files])
 
-    # sürükle-bırak: pencerenin her yerinde; yalnız ana ekran + indirme sekmesi, klasörler yok sayılır
+    # sürükle-bırak: pencerenin her yerinde; yalnız ana ekran + indirme sekmesi, yalnız video/ses dosyaları
     @staticmethod
     def _dropped(ev) -> list[str]:
-        return [os.path.abspath(p) for u in ev.mimeData().urls() if (p := u.toLocalFile()) and Path(p).is_file()]
+        return [os.path.abspath(p) for u in ev.mimeData().urls()
+                if (p := u.toLocalFile()) and Path(p).is_file() and Path(p).suffix[1:].lower() in MEDIA_EXTS]
 
-    def dragEnterEvent(self, ev):  # dosya denetimi yalnız burada; dragMove sonucu kullanır
-        self._drop_ok = self.stack.currentIndex() == 0 and self.seg.index() == 0 and bool(self._dropped(ev))
-        if self._drop_ok:
-            ev.acceptProposedAction()
-            self.ring.set_drag(True)
+    def _drop_show(self, files: list[str] | None):
+        card = QRect(self.card_dl.mapTo(self.centralWidget(), QPoint(0, 0)), self.card_dl.size())
+        top = self.head.geometry().bottom() + 1  # üst çubuk yerinde kalır
+        if files:
+            self.drop.show_files([Path(f).name for f in files], self.q.busy(), card, top)
+        else:
+            self.drop.show_invalid(card, top)
+
+    def dragEnterEvent(self, ev):
+        # Geçersizde de enter kabul edilir (dragLeave garantisi için); bırakma dragMove'da reddedilir.
+        # Dosya denetimi yalnız burada; dragMove sonucu kullanır.
+        if self.stack.currentIndex() or self.seg.index():
+            return
+        files = self._dropped(ev)
+        self._drop_ok = bool(files)
+        ev.acceptProposedAction()
+        self._drop_show(files)
 
     def dragMoveEvent(self, ev):
         if self._drop_ok:
             ev.acceptProposedAction()
+        else:
+            ev.ignore()
 
     def dragLeaveEvent(self, ev):
         self._drop_ok = False
-        self.ring.set_drag(False)
+        self.drop.hide_soft()
 
     def dropEvent(self, ev):
-        self._drop_ok = False
-        self.ring.set_drag(False)
-        files = self._dropped(ev)
+        ok, self._drop_ok = self._drop_ok, False
+        self.drop.hide_now()
+        files = self._dropped(ev) if ok else []
         if files:
             ev.acceptProposedAction()
             self._enqueue([(f, Path(f).name) for f in files])

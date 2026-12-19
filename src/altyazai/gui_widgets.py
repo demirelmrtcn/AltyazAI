@@ -1,6 +1,8 @@
 """GUI parçaları: segmentli denetim, ilerleme bloğu, kuyruk listesi."""
-from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath
+import sys
+
+from PySide6.QtCore import QEasingCurve, QElapsedTimer, QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
     QWidget,
@@ -59,20 +61,16 @@ class Segmented(QFrame):
 
 
 class FocusRing(QObject):
-    """Giriş alanı odaktayken ya da kartın üstüne dosya sürüklenirken kartın kenarlığını vurgular (stylesheet [focused] özelliği)."""
+    """Giriş alanı odaktayken kartın kenarlığını vurgular (stylesheet [focused] özelliği)."""
 
     def __init__(self, field: QWidget, card: QWidget):
         super().__init__(card)
         self.card = card
-        self._focus = self._drag = False
+        self._focus = False
         field.installEventFilter(self)
 
-    def set_drag(self, on: bool) -> None:
-        self._drag = on
-        self._apply()
-
     def _apply(self) -> None:
-        self.card.setProperty("focused", self._focus or self._drag)
+        self.card.setProperty("focused", self._focus)
         self.card.style().unpolish(self.card)
         self.card.style().polish(self.card)
 
@@ -322,3 +320,196 @@ class QueueList(QScrollArea):
             b.clicked.connect(lambda _=False, sig=sig: sig.emit(job))
             lay.addWidget(b)
         return row
+
+
+SIDE = 24  # DropOverlay: ekranın yan/alt boşluğu
+
+
+def motion_enabled() -> bool:
+    """Windows'ta "animasyonları göster" kapalıysa False (SPI_GETCLIENTAREAANIMATION)."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    on = ctypes.c_int(1)
+    ok = ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)
+    return not ok or bool(on.value)
+
+
+def _mid(s: str, fm: QFontMetrics, w: int) -> str:
+    return fm.elidedText(s, Qt.ElideMiddle, w)
+
+
+class DropOverlay(QWidget):
+    """Sürükleme sırasında giriş kartı içerik alanını kaplayan \"ekrana\" dönüşür (üst çubuk yerinde kalır). Fare olaylarını geçirir."""
+
+    top = 80  # üst çubuğun altı; pencere her göstermeden önce gerçek yerleşimden verir
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)  # fare/sürükleme olayları pencereye gider
+        self.t: dict | None = None
+        self.p = 0.0  # 0 = kart, 1 = tam ekran
+        self.names: list[str] = []
+        self.busy = self.invalid = False
+        self.src = QRect()
+        self.anim = QVariantAnimation(self)
+        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.valueChanged.connect(self._set_p)
+        self.anim.finished.connect(lambda: self.p == 0 and self.hide())
+        parent.installEventFilter(self)
+        self.setGeometry(parent.rect())
+        self.hide()
+
+    # ---- API ----
+    def set_colors(self, t: dict) -> None:
+        self.t = t
+        self.update()
+
+    def show_files(self, names: list[str], busy: bool, from_rect: QRect, top: int | None = None) -> None:
+        self.names, self.busy, self.invalid = list(names), busy, False
+        self._open(from_rect, top)
+
+    def show_invalid(self, from_rect: QRect, top: int | None = None) -> None:
+        self.names, self.busy, self.invalid = [], False, True
+        self._open(from_rect, top)
+
+    def hide_now(self) -> None:
+        self.anim.stop()
+        self.p = 0.0
+        self.hide()
+
+    def hide_soft(self) -> None:
+        """Sürükleme pencereden çıkınca: kısa kapanma (yeniden girerse kaldığı yerden döner)."""
+        self._go(0.0, 120)
+
+    # ---- iç ----
+    def _open(self, from_rect: QRect, top: int | None) -> None:
+        self.top = self.top if top is None else top
+        if self.p == 0:
+            self.src = QRect(from_rect)
+        self.setGeometry(self.parentWidget().rect())
+        self.raise_()
+        self.show()
+        self._go(1.0, 160)
+        self.update()
+
+    def _go(self, to: float, ms: int) -> None:
+        self.anim.stop()
+        d = abs(to - self.p)
+        if not motion_enabled() or not d:
+            self.p = to
+            self.hide() if to == 0 else self.update()
+            return
+        self.anim.setStartValue(self.p)
+        self.anim.setEndValue(to)
+        self.anim.setDuration(max(1, int(ms * d)))
+        self.anim.start()
+
+    def _set_p(self, v) -> None:
+        self.p = float(v)
+        self.update()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Resize:
+            self.setGeometry(obj.rect())
+        return False
+
+    def paintEvent(self, _):
+        t = self.t
+        if not t or not self.p:
+            return
+        p, g = QPainter(self), self.p
+        p.setRenderHint(QPainter.Antialiasing)
+        W, H = self.width(), self.height()
+        # alttaki başlık/ilerleme/kuyruk geri çekilir
+        sc = QColor(t["bg"])
+        sc.setAlphaF(g)
+        p.fillRect(QRect(0, self.top, W, H - self.top), sc)
+        dst = QRect(SIDE, self.top, W - 2 * SIDE, H - self.top - SIDE)
+        lerp = lambda a, b: a + (b - a) * g
+        s = self.src
+        card = QRectF(lerp(s.x(), dst.x()), lerp(s.y(), dst.y()), lerp(s.width(), dst.width()), lerp(s.height(), dst.height()))
+        edge = QColor(t["error"] if self.invalid else t["focus"])
+        p.setPen(QPen(edge, 1.5))
+        p.setBrush(QColor(t["surface"]))
+        p.drawRoundedRect(card.adjusted(.75, .75, -.75, -.75), 16, 16)
+        a = max(0.0, (g - 0.5) / 0.5)  # içerik kart büyürken belirir
+        if a:
+            p.setOpacity(a)
+            self._content(p, card, a)
+
+    def _content(self, p: QPainter, c: QRectF, a: float) -> None:
+        t, multi = self.t, len(self.names) > 1
+        dark = QColor(t["bg"]).lightness() < 128
+        err = QColor(t["error"])
+        title_f, sub_f = QFont("Space Grotesk", 1), QFont("Inter", 1)
+        title_f.setPixelSize(22)
+        sub_f.setPixelSize(13)
+        if self.invalid:
+            title, sub = "Bu bırakılamaz", "Video ya da ses dosyası bırak. Klasörler alınmaz."
+        elif self.busy:
+            title, sub = "Bırak, kuyruğa eklensin", "Sıradakiler bitince altyazı eklenir."
+        elif multi:
+            title, sub = f"Bırak, {len(self.names)} videoya altyazı eklensin", "Altyazı eklenir, dosyan değişmez."
+        else:
+            title, sub = "Bırak, altyazı eklensin", "Altyazı eklenir, dosyan değişmez."
+        text_h, gap, stack = 56, 24, (20 if multi else 0)
+        fh = min(c.height() - 2 * 28 - text_h - gap - stack, (c.width() - 96) * 9 / 16, 260)
+        fw = fh * 16 / 9
+        top = c.y() + (c.height() - (stack + fh + gap + text_h)) / 2 + stack
+        fr = QRectF(c.center().x() - fw / 2, top, fw, fh)
+        fill = QColor(t["bg"] if dark else t["seg_bg"])
+        line = QColor(t["border"])
+        p.setBrush(fill)
+        for i in (2, 1) if multi else ():  # arkada yığılmış diğer videolar
+            p.setPen(QPen(QColor(t["border"]), 1.2))
+            p.drawRoundedRect(fr.adjusted(i * 14, -i * 10, -i * 14, -i * 10), 12, 12)
+        p.setPen(QPen(line, 1.2))
+        p.drawRoundedRect(fr, 12, 12)
+        # sahne: soluk oynat üçgeni
+        cx, cy, r = fr.center().x(), fr.y() + fh * 0.4, 15
+        tri = QPainterPath()
+        cx -= r * .2
+        tri.moveTo(cx - r * .6, cy - r)
+        tri.lineTo(cx + r, cy)
+        tri.lineTo(cx - r * .6, cy + r)
+        tri.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(t["border"]))
+        p.drawPath(tri)
+        # altyazı satırları: ad (gerçek altyazı gibi koyu hap), altında çeviri çizgisi; geliş yönü aşağıdan
+        rise = (1 - a) * 10
+        pf = QFont("Inter", 1, QFont.Medium)
+        pf.setPixelSize(14)
+        fm = QFontMetrics(pf)
+        label = "Video değil" if self.invalid else (f"{len(self.names)} video" if multi else (self.names[0] if self.names else ""))
+        tw = min(fm.horizontalAdvance(label), int(fw * 0.8) - 32)
+        pw, ph = tw + 32, 30
+        py = fr.bottom() - 22 - 10 - 8 - ph + rise
+        pill = QRectF(fr.center().x() - pw / 2, py, pw, ph)
+        if self.invalid:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(err, 1.5))
+            fg = err
+        else:
+            p.setBrush(QColor(t["primary"]))
+            fg = QColor(t["primary_text"])
+        p.drawRoundedRect(pill, 15, 15)
+        p.setFont(pf)
+        p.setPen(fg)
+        p.drawText(pill, Qt.AlignCenter, _mid(label, fm, tw))
+        if not self.invalid:
+            ln = QColor(t["bar"])
+            ln.setAlphaF(0.55)
+            p.setBrush(ln)
+            p.setPen(Qt.NoPen)
+            w2 = pw * 0.62
+            p.drawRoundedRect(QRectF(fr.center().x() - w2 / 2, pill.bottom() + 8, w2, 10), 5, 5)
+        # başlık + açıklama
+        ty = fr.bottom() + gap
+        for f, s, col, h in ((title_f, title, t["text"], 30), (sub_f, sub, t["muted"], 22)):
+            p.setFont(f)
+            p.setPen(QColor(col))
+            r = QRectF(c.x() + 24, ty, c.width() - 48, h)
+            p.drawText(r, Qt.AlignCenter, _mid(s, QFontMetrics(f), int(r.width())))
+            ty += h + 4

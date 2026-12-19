@@ -8,7 +8,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from .subtitles import Segment, ffmpeg_exe
+from .subtitles import Segment, ffmpeg_exe, is_hallucination
 
 
 def _add_cuda_dlls() -> None:
@@ -57,17 +57,38 @@ def load_model(name: str = "large-v3-turbo"):
     return m
 
 
+MUSIC_BELOW = 0.3  # konuşma algılayıcısı sesin bundan azını konuşma sayarsa şarkı olabilir
+
+
+def _words(segs: list[Segment]) -> int:
+    return sum(len(s.text.split()) for s in segs)
+
+
 def _fw(model, audio, on_progress=None) -> list[Segment]:
+    """Önce konuşma algılayıcısıyla (VAD) çözer. VAD müzik üstündeki şarkı sözünü konuşma saymaz; çok az konuşma
+    bulduysa VAD'siz ikinci tur yapılır ve belirgin biçimde fazla söz çıkarsa o kullanılır."""
     global _CPU
-    try:
-        segs, _ = model.transcribe(audio, language="en", vad_filter=True)
-        total = len(audio) / 16000
+    total = len(audio) / 16000
+
+    def collect(min_logprob=None, **opts):
+        segs, info = model.transcribe(audio, language="en", **opts)
         out = []
         for s in segs:  # üreteç tembel: her segmentte ilerleme bildir
-            if s.text.strip():
-                out.append(Segment(s.start, s.end, s.text.strip()))
+            if s.text.strip() and (min_logprob is None or s.avg_logprob > min_logprob):
+                out.append(Segment(s.start, min(s.end, total), s.text.strip()))
             if on_progress:
                 on_progress(min(s.end, total), total)
+        return out, info
+
+    try:
+        out, info = collect(vad_filter=True)
+        if info.duration_after_vad < MUSIC_BELOW * total:
+            # kelime zamanları + sessizlik eşiği + olasılık sınırı: enstrümantal bölümlerde uydurulan satırlar elenir
+            sung, _ = collect(min_logprob=-1.0, vad_filter=False, condition_on_previous_text=False,
+                              word_timestamps=True, hallucination_silence_threshold=2)
+            sung = [s for s in sung if not is_hallucination(s.text)]
+            if _words(sung) > 2 * _words(out):
+                return sung
         return out
     except RuntimeError:
         if model.device == "cpu":
