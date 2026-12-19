@@ -9,18 +9,21 @@ import shutil
 import sys
 import tempfile
 import time
+from datetime import datetime
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import insights, library
 from .config import Config, cache_dir
-from .subtitles import Segment, embed, ffmpeg_exe, is_hallucination, merge_sentences, parse_vtt, split_all, write_srt
-from .transcribe import transcribe
+from .subtitles import Segment, embed, ffmpeg_exe, is_hallucination, media_info, merge_sentences, parse_vtt, split_all, write_chapters, write_srt
+from .transcribe import Lyrics, transcribe
 from .translate import GROUP, shorten, translate
 
 
 TMP_PREFIX = ".altyazai-"
+MIN_INSIGHTS_SEC = 180
 _NETWORK = re.compile(r"timed out|urlopen error|connection|temporary failure|HTTP Error 5\d\d|Remote end closed|IncompleteRead|unreachable|name resolution|reset|10054|10053", re.I)
 
 
@@ -115,6 +118,9 @@ def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Pat
     if not info or not info.get("requested_downloads"):
         raise RuntimeError("Video indirilemedi: yt-dlp indirilen dosyayı bildirmedi (oynatma listesi ya da desteklenmeyen bağlantı olabilir).")
     video = Path(info["requested_downloads"][0]["filepath"])
+    chapters = [{"start": c["start_time"], "end": c.get("end_time") or c["start_time"], "title": c.get("title") or ""}
+                for c in info.get("chapters") or [] if isinstance(c.get("start_time"), (int, float))]
+    _save(out_dir, chapters=chapters, title=info.get("title") or video.stem)  # özet adımı için; devam kaydında kalır
     subs = {k: Path(s["filepath"]) for k, s in (info.get("requested_subtitles") or {}).items() if s.get("filepath")}
     keep = next((k for k in ("en", "en-US", "en-GB") if k in subs), next(iter(subs), None))
     for k, p in subs.items():  # birden fazla İngilizce vtt indiyse biri kalır
@@ -260,10 +266,36 @@ def _publish(src: Path, out: Path) -> None:
     src.unlink(missing_ok=True)
 
 
-def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str, float], None], job: Path) -> Path:
-    """Altyazı (vtt ya da Whisper) -> çeviri -> srt -> mkv'ye gömme (job klasöründeki out.mkv'ye; yolu döner). Adımlar job klasöründe kaydedilir."""
+def record_id(source: str) -> str:
+    """Kütüphane kaydının kimliği: iş klasörünün anahtarı."""
+    return _job_dir(source).name
+
+
+def _insights(segs, tr, duration, sung, cfg, progress, job, source_chapters) -> dict:
+    """Bölüm + özet. Atlanırsa ya da hata olursa video yine teslim edilir: {status, reason, summary, chapters}."""
+    r = {"status": "skipped", "reason": "", "summary": "", "chapters": []}
+    if not cfg.insights:
+        r["reason"] = "Özet ayarı kapalı"
+    elif sung:
+        r["reason"] = "Şarkı"
+    elif duration < MIN_INSIGHTS_SEC:
+        r["reason"] = "Video 3 dakikadan kısa"
+    else:
+        try:
+            r |= insights.build(segs, tr, duration, cfg, source_chapters, lambda t, f: progress(t, 0.82 + 0.13 * f),
+                                _load(job).get("insights"), lambda d: _save(job, insights=d))
+            r["status"] = "ok"
+        except Exception as e:  # KeyboardInterrupt geçer; model/ağ/bozuk çıktı videoyu durdurmaz
+            r["status"], r["reason"] = "failed", f"Özet çıkarılamadı: {str(e) or type(e).__name__}"[:300]
+    return r
+
+
+def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str, float], None], job: Path, rec: dict | None = None) -> Path:
+    """Altyazı (vtt ya da Whisper) -> çeviri -> bölüm/özet -> srt -> mkv'ye gömme (job klasöründeki out.mkv'ye; yolu döner).
+    Adımlar job klasöründe kaydedilir. rec verilirse kütüphane kaydının içeriği (duration, segments, status...) buraya yazılır."""
     st = _load(job)
     segs = parse_vtt(vtt.read_text(encoding="utf-8")) if vtt and vtt.exists() else None
+    sung = False
     if segs:
         progress("Elle yazılmış İngilizce altyazı bulundu, ses çözümü atlanıyor", 0.2)
     else:  # altyazı yok ya da yalnız [Music] gibi etiketler içeriyor
@@ -272,6 +304,7 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
         if isinstance(tc, dict) and tc.get("model") == cfg.whisper_model and tc.get("segs"):  # boş sonuç kayıt sayılmaz: yeniden denenir
             try:
                 segs = [Segment(a, b, t) for a, b, t in tc["segs"]]
+                sung = bool(tc.get("sung"))
                 progress("Yazıya dökme kayıttan alındı", 0.5)
             except (KeyError, TypeError, ValueError):
                 segs = None
@@ -280,8 +313,10 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
 
             def on_audio(done_s, total_s):
                 progress(f"Ses çözülüyor: {_mmss(done_s)} / {_mmss(total_s)}", 0.20 + 0.30 * min(done_s / max(total_s, 1), 1.0))
-            segs = [s for s in transcribe(str(video), cfg.whisper_model, on_audio) if not is_hallucination(s.text)]
-            _save(job, transcribe={"model": cfg.whisper_model, "segs": [[s.start, s.end, s.text] for s in segs]})
+            raw = transcribe(str(video), cfg.whisper_model, on_audio)
+            sung = isinstance(raw, Lyrics)  # VAD'siz şarkı geçişi kullanıldı
+            segs = [s for s in raw if not is_hallucination(s.text)]
+            _save(job, transcribe={"model": cfg.whisper_model, "segs": [[s.start, s.end, s.text] for s in segs], "sung": sung})
     segs = merge_sentences(segs)  # önce cümle bütünlüğü; satır bölme çeviriden sonra
     if not segs:
         raise RuntimeError("Videoda İngilizce konuşma ya da şarkı sözü bulunamadı.")
@@ -298,7 +333,7 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
             done, complete = [], False
 
     def on_tr(n_done, n):
-        progress(f"{n_done} / {n} altyazı satırı", 0.50 + 0.35 * n_done / n)
+        progress(f"{n_done} / {n} altyazı satırı", 0.50 + 0.25 * n_done / n)
     if complete:
         tr = done
         on_tr(len(texts), len(texts))
@@ -308,14 +343,75 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
         tr = translate(texts, cfg, on_tr, resume=done,
                        checkpoint=lambda part: _save(job, translate={"key": key, "done": part, "complete": False}))
         _save(job, translate={"key": key, "done": tr, "complete": True})
-    progress("Uzun altyazılar kısaltılıyor", 0.85)
+    progress("Uzun altyazılar kısaltılıyor", 0.75)
     tr = shorten(texts, tr, [max(s.end - s.start, 0.5) for s in segs], cfg,
-                 lambda done, n: progress(f"Kısaltılıyor: {done} / {n}", 0.85 + 0.10 * done / n))
+                 lambda done, n: progress(f"Kısaltılıyor: {done} / {n}", 0.75 + 0.07 * done / n))
     srt = job / "tr.srt"
     write_srt(split_all([Segment(s.start, s.end, t) for s, t in zip(segs, tr)]), srt)
 
+    try:
+        duration, own = media_info(video)  # süre ve videonun kendi bölümleri
+    except Exception:  # ffmpeg sorunu özet adımını kaybettirir, videoyu değil
+        duration, own = None, []
+    duration = duration or segs[-1].end
+    yt = _load(job).get("chapters") or []
+    kind, source = ("local", own) if own else ("youtube", yt) if yt else ("", [])
+    res = _insights(segs, tr, duration, sung, cfg, progress, job, source)
+    keep_model = None
+    if res["status"] != "ok":  # yeniden işlemede eski başarılı sonuç (aynı metin) bozulmaz
+        try:
+            old = library.load(job.name)
+            if old and old.get("status") == "ok" and [r[2] for r in old["segments"]] == texts:
+                res, keep_model = {k: old[k] for k in ("status", "reason", "summary", "chapters")}, old.get("model")
+        except (KeyError, TypeError, IndexError):  # bozuk eski kayıt: yeni sonuç kullanılır
+            pass
+    if rec is not None:
+        rec |= {"duration": duration, "segments": [[s.start, s.end, s.text, t] for s, t in zip(segs, tr)],
+                "model": keep_model or f"{cfg.provider}:{model}", "source_chapters": source, "source_chapters_kind": kind, **res}
+    if kind == "local":
+        mine = []  # videonun kendi bölümleri olduğu gibi geçer
+    elif res["status"] == "ok":
+        mine = res["chapters"]
+    else:
+        mine = source  # özet olmasa da YouTube bölümleri özgün başlıkla yazılır
+    mine = [{k: c[k] for k in ("start", "end", "title")} for c in mine]
+
     progress("Altyazı videoya gömülüyor", 0.95)
-    return embed(video, srt, job / "out.mkv")  # çıktı klasörüne dokunmaz; taşıma run()'da
+    return embed(video, srt, job / "out.mkv", *([mine] if mine else []))  # çıktı klasörüne dokunmaz; taşıma run()'da
+
+
+def _record(source: str, video: Path, out: Path, job: Path, rec: dict) -> dict:
+    title = _load(job).get("title") or (Path(source).stem if is_local(source) else video.stem)
+    return {"version": 1, "id": record_id(source), "title": title, "source": str(Path(source).resolve()) if is_local(source) else source,
+            "path": str(out), "created": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "duration": 0.0, "model": "", "segments": [], "status": "skipped", "reason": "", "summary": "", "chapters": [], "source_chapters": [], "source_chapters_kind": ""} | rec
+
+
+def retry_insights(rec_id: str, cfg: Config, progress: Callable[[str, float], None] = _log) -> dict:
+    """Kayıttaki metinden bölüm/özeti yeniden üretir (ayar kapalı ya da kayıt atlanmış olsa da); mkv duruyorsa ve videonun kendi
+    bölümü yoksa bölümleri ona da yazar. Kaynak bölümler kayıttan gelir. Güncel kaydı döner."""
+    rec = library.load(rec_id)
+    if not rec or not rec.get("segments"):
+        raise RuntimeError("Kayıt bulunamadı ya da metni yok.")
+    try:
+        segs = [Segment(float(a), float(b), str(en)) for a, b, en, _ in rec["segments"]]
+        tr = [str(t) for *_, t in rec["segments"]]
+        duration = float(rec.get("duration") or segs[-1].end)
+    except (TypeError, ValueError, IndexError):
+        raise RuntimeError("Kayıttaki metin bozuk, özet yeniden çıkarılamıyor.") from None
+    mkv = Path(rec.get("path") or "")
+    model = cfg.anthropic_model if cfg.provider == "anthropic" else cfg.ollama_model
+    res = insights.build(segs, tr, duration, cfg, rec.get("source_chapters") or None, progress)  # hata: kayıt olduğu gibi kalır
+    rec |= {"status": "ok", "reason": "", "model": f"{cfg.provider}:{model}", **res}
+    if mkv.is_file() and rec.get("source_chapters_kind") != "local":
+        try:
+            if media_info(mkv)[0] is None:
+                raise RuntimeError("video dosyası okunamadı")
+            write_chapters(mkv, [{k: c[k] for k in ("start", "end", "title")} for c in res["chapters"]])
+        except (RuntimeError, OSError) as e:  # mkv'ye dokunulmadı; özet yine de kaydedilir
+            rec["reason"] = f"Bölümler videoya yazılamadı: {e}"[:300]
+    library.save(rec)
+    return rec
 
 
 def run(source: str, cfg: Config, progress: Callable[[str, float], None] = _log) -> Path:
@@ -323,7 +419,7 @@ def run(source: str, cfg: Config, progress: Callable[[str, float], None] = _log)
     preflight(cfg)
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob(TMP_PREFIX + "*.part"):  # kapanmada kalmış eski geçici dosyalar
+    for old in [*out_dir.glob(TMP_PREFIX + "*.part"), *out_dir.glob(TMP_PREFIX + "*.ffmeta")]:  # kapanmada kalmış eski geçici dosyalar
         try:
             old.unlink()
         except OSError:  # kullanımda
@@ -345,9 +441,21 @@ def run(source: str, cfg: Config, progress: Callable[[str, float], None] = _log)
         progress("Video indiriliyor", 0.02)
         video, vtt = _download(source, job, progress, cfg)
         _save(job, download={"video": video.name, "vtt": vtt.name if vtt else None})
-    done = process(video, vtt, cfg, progress, job)
+    rec: dict = {}
+    done = process(video, vtt, cfg, progress, job, rec)
     out = _free_name(out_dir, video.stem) if local else out_dir / f"{video.stem}.mkv"
     _publish(done, out)
-    shutil.rmtree(job, ignore_errors=True)
+    saved = False
+    for attempt in range(3):  # kayıt video taşındıktan sonra yazılır (path doğru olsun)
+        try:
+            library.save(_record(source, video, out, job, rec))
+            saved = True
+            break
+        except Exception:
+            time.sleep(0.3)
+    if saved:
+        shutil.rmtree(job, ignore_errors=True)
+    else:  # video teslim edildi; iş klasörü kalır, kayıt bir sonraki çalıştırmada yazılır
+        progress("Kütüphane kaydı yazılamadı", 0.99)
     progress("Bitti", 1.0)
     return out

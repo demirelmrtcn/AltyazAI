@@ -9,11 +9,11 @@ import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QMimeData, QPoint, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QTimer, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
-from altyazai import config, gui, pipeline  # noqa: E402
+from altyazai import config, gui, library, pipeline  # noqa: E402
 from altyazai import gui_widgets  # noqa: E402
 from altyazai.gui_widgets import ElidedLabel  # noqa: E402
 
@@ -62,6 +62,8 @@ class Fake:
 def env(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(config, "config_dir", lambda: tmp_path / "cfg")  # gerçek kullanıcı ayarına dokunma
+    monkeypatch.setattr(library, "library_dir", lambda: tmp_path / "lib")  # ... ve gerçek kütüphanesine
+    monkeypatch.setattr(pipeline, "record_id", lambda s: "r" + "".join(c for c in s if c.isalnum()), raising=False)
     fake = Fake()
     monkeypatch.setattr(pipeline, "run", fake.run, raising=False)
     monkeypatch.setattr(pipeline, "expand", fake.expand, raising=False)
@@ -116,7 +118,7 @@ def test_retry_failed_job(env):
     env.fake.fail = set()
     settle()
     btn = next(b for b in w.qlist.findChildren(QPushButton) if b.text() == "Yeniden dene" and b.isVisible())
-    assert btn.toolTip() == "boom bad"
+    assert btn.toolTip() == "<p>boom bad</p>"
     btn.click()
     wait_until(lambda: states(w) == ["done"] and not w.worker)
     assert w.prog.title.text() == "Altyazı eklendi"
@@ -598,3 +600,447 @@ def test_overlay_theme_and_geometry_follow_window(env, still):
 
 def test_media_filter_from_same_constant():
     assert all(f"*.{e}" in gui.MEDIA_FILTER for e in gui.MEDIA_EXTS) and gui.MEDIA_FILTER.endswith("Tüm dosyalar (*)")
+
+
+# ---------- özet ve Videolarım ----------
+from PySide6.QtTest import QTest  # noqa: E402
+from altyazai import gui_summary  # noqa: E402
+
+
+def mkrec(rid="r1", status="ok", n=3, **kw):
+    chs = [{"start": i * 100.0, "end": (i + 1) * 100.0, "title": f"Bölüm {i + 1}",
+            "points": [{"t": i * 100.0 + 5, "text": f"nokta {i + 1}"}]} for i in range(n)] if status == "ok" else []
+    r = {"version": 1, "id": rid, "title": "Ders", "source": "", "path": "", "created": "2026-12-19T14:20:00", "duration": n * 100.0,
+         "model": "m", "segments": [[0, 1, "a", "b"]], "status": status, "reason": "", "summary": "Özet metni." if status == "ok" else "",
+         "chapters": chs}
+    return r | kw
+
+
+def btns(widget, text):
+    return [b for b in widget.findChildren(QPushButton) if b.text() == text and b.isVisible()]
+
+
+def test_queue_done_row_has_summary_button_and_opens_page(env):
+    w = env.win
+    library.save(mkrec("ra", title="A kaydı"))
+    w._enqueue([("a", "A"), ("b", "B")])
+    wait_until(idle(w))
+    settle()
+    assert [j.summary_id for j in w.q.jobs] == ["ra", ""]  # b'nin kaydı yok: düğme yok
+    assert len(btns(w.qlist, "Özet")) == 1
+    btns(w.qlist, "Özet")[0].click()
+    assert w.stack.currentIndex() == gui.PAGE_SUMMARY and w.sum_page.title.full() == "A kaydı"
+    w.sum_page.back.emit()
+    assert w.stack.currentIndex() == gui.PAGE_MAIN
+
+
+def test_single_finished_job_has_summary_link_next_to_folder_link(env):
+    w = env.win
+    library.save(mkrec("ra"))
+    w._enqueue([("a", "A")])
+    wait_until(idle(w))
+    t = w.prog.right.text()
+    assert 'href="summary"' in t and 'href="open"' in t and t.index("summary") < t.index("open")
+    w.prog.summary_clicked.emit()
+    assert w.stack.currentIndex() == gui.PAGE_SUMMARY
+    library.save(mkrec("rb", status="skipped"))
+    w._show_page(0)
+    w._enqueue([("b", "B")])
+    wait_until(idle(w))
+    assert 'href="summary"' not in w.prog.right.text()  # atlanan kayıtta özet bağlantısı yok
+
+
+def test_failed_record_also_gets_summary_button(env):
+    w = env.win
+    library.save(mkrec("ra", status="failed", reason="Ollama yok"))
+    w._enqueue([("a", "A"), ("b", "B")])
+    wait_until(idle(w))
+    settle()
+    assert len(btns(w.qlist, "Özet")) == 1
+
+
+def test_selection_sync_timeline_list_keyboard(env):
+    w = env.win
+    w._open_summary(mkrec(n=5), gui.PAGE_MAIN)
+    p = w.sum_page
+    p.tl.picked.emit(2)
+    assert (p.sel, p.tl.sel, p.lst.currentRow()) == (2, 2, 3)
+    assert p.detail.step_lbl.text() == "Bölüm 3 / 5"
+    p.lst.setCurrentRow(5)  # liste: Aşağı oku/tıklama
+    assert (p.sel, p.tl.sel) == (4, 4)
+    p.tl.setFocus()
+    QTest.keyClick(p.tl, Qt.Key_Left)
+    assert (p.sel, p.tl.sel, p.lst.currentRow()) == (3, 3, 4)
+    QTest.keyClick(p.tl, Qt.Key_Home)
+    assert p.sel == 0
+    QTest.keyClick(p.tl, Qt.Key_End)
+    assert p.sel == 4
+    QTest.keyClick(p.tl, Qt.Key_Escape)  # seçiliyken Esc genel özete
+    assert p.sel is None and p.lst.currentRow() == 0 and w.stack.currentIndex() == gui.PAGE_SUMMARY
+    QTest.keyClick(p.tl, Qt.Key_Escape)  # genel özetteyken Esc geri
+    assert w.stack.currentIndex() == gui.PAGE_MAIN
+    w._open_summary(mkrec(n=5), gui.PAGE_MAIN)
+    p.tl.picked.emit(1)
+    p.tl.picked.emit(None)  # seçili dilime tekrar tıklama
+    assert p.sel is None
+    p.detail.step.emit(1)
+    p.detail.step.emit(1)
+    assert p.sel == 1
+
+
+def test_delete_removes_only_record_with_inline_confirm(env):
+    w = env.win
+    vid = env.tmp / "v.mkv"
+    vid.write_bytes(b"0")
+    library.save(mkrec("r1", path=str(vid)))
+    library.save(mkrec("r2", created="2026-12-18T10:00:00"))
+    w._show_page(gui.PAGE_LIBRARY)
+    settle()
+    assert [r["id"] for r in w.lib_page.recs] == ["r1", "r2"] and w.lib_page.count.text() == "2 video"
+    btns(w.lib_page, "Kaydı sil")[0].click()
+    settle()
+    assert btns(w.lib_page, "Vazgeç") and library.load("r1")  # onay bekler, silinmedi
+    btns(w.lib_page, "Vazgeç")[0].click()
+    settle()
+    assert not btns(w.lib_page, "Vazgeç")
+    btns(w.lib_page, "Kaydı sil")[0].click()
+    settle()
+    btns(w.lib_page, "Kaydı sil")[0].click()  # onay satırındaki "Kaydı sil"
+    settle()
+    assert library.load("r1") is None and library.load("r2") and vid.exists()
+    assert [r["id"] for r in w.lib_page.recs] == ["r2"]
+    btns(w.lib_page, "Kaydı sil")[0].click()
+    settle()
+    btns(w.lib_page, "Kaydı sil")[0].click()
+    settle()
+    assert w.lib_page.views.currentIndex() == 1  # boş ekran
+
+
+class Retry:
+    def __init__(self):
+        self.gate, self.err, self.calls = threading.Event(), None, []
+
+    def __call__(self, rec_id, cfg, progress=None):
+        self.calls.append(rec_id)
+        assert self.gate.wait(5)
+        if self.err:
+            raise RuntimeError(self.err)
+        rec = library.load(rec_id) | {"status": "ok", "reason": "", "summary": "Yeni özet.",
+                                      "chapters": [{"start": 0, "end": 100.0, "title": "Yeni", "points": []}]}
+        library.save(rec)
+        return rec
+
+
+@pytest.fixture
+def retry(monkeypatch):
+    r = Retry()
+    monkeypatch.setattr(pipeline, "retry_insights", r, raising=False)
+    return r
+
+
+def test_retry_success_updates_page(env, retry):
+    w = env.win
+    library.save(mkrec("r1", status="failed", reason="eski neden"))
+    w._open_rec("r1", gui.PAGE_LIBRARY)
+    p = w.sum_page
+    assert p.views.currentIndex() == 1 and p.retry_btn.isEnabled()
+    p.retry_btn.click()
+    wait_until(lambda: retry.calls)
+    assert not p.retry_btn.isEnabled() and p.retry_btn.text() == "Özet hazırlanıyor…"
+    p.retry_btn.click()  # ikinci deneme başlamaz
+    w._start_retry("r1")
+    retry.gate.set()
+    wait_until(lambda: w.retrier is None)
+    assert retry.calls == ["r1"] and p.views.currentIndex() == 0 and p.rec["summary"] == "Yeni özet."
+
+
+def test_retry_error_shows_reason_and_keeps_record(env, retry):
+    w = env.win
+    library.save(mkrec("r1", status="failed", reason="eski neden"))
+    w._open_rec("r1", gui.PAGE_LIBRARY)
+    retry.err = "<b>Ollama kapalı</b>"
+    retry.gate.set()
+    w.sum_page.retry_btn.click()
+    wait_until(lambda: w.retrier is None and w._retry_err)
+    p = w.sum_page
+    assert p.msg_t.text() == "<b>Ollama kapalı</b>" and p.msg_t.textFormat() == Qt.PlainText
+    assert p.retry_btn.isEnabled() and p.retry_btn.text() == "Yeniden dene"
+    assert library.load("r1")["status"] == "failed"
+
+
+def test_retry_blocked_while_queue_runs_and_queue_waits_for_retry(env, retry):
+    w = env.win
+    library.save(mkrec("r1", status="failed"))
+    env.fake.gate = threading.Event()
+    w._enqueue([("a", "A")])
+    wait_until(lambda: w.worker is not None)
+    w._open_rec("r1", gui.PAGE_LIBRARY)
+    p = w.sum_page
+    assert not p.retry_btn.isEnabled() and "kuyruğu" in p.msg_x.text()
+    w._start_retry("r1")
+    assert w.retrier is None
+    env.fake.gate.set()
+    wait_until(idle(w))
+    assert p.retry_btn.isEnabled() and not p.msg_x.isVisible()
+    p.retry_btn.click()
+    wait_until(lambda: retry.calls)
+    w._enqueue([("b", "B")])  # deneme sürerken kuyruk başlamaz
+    settle()
+    assert w.worker is None and states(w)[-1] == "wait"
+    retry.gate.set()
+    wait_until(lambda: w.retrier is None and idle(w)())
+    assert states(w)[-1] == "done"
+
+
+def test_retrying_record_cannot_be_deleted(env, retry):
+    w = env.win
+    library.save(mkrec("r1", status="failed"))
+    w._open_rec("r1", gui.PAGE_LIBRARY)
+    w.sum_page.retry_btn.click()
+    wait_until(lambda: retry.calls)
+    w._show_page(gui.PAGE_LIBRARY)
+    settle()
+    assert not btns(w.lib_page, "Kaydı sil")[0].isEnabled()
+    w._delete_rec("r1")
+    assert library.load("r1")
+    retry.gate.set()
+    wait_until(lambda: w.retrier is None)
+    settle()
+    assert library.load("r1")["status"] == "ok" and btns(w.lib_page, "Kaydı sil")[0].isEnabled()
+
+
+def test_close_while_retrying_asks_and_stops(env, retry):
+    w = env.win
+    library.save(mkrec("r1", status="failed"))
+    w._start_retry("r1")
+    wait_until(lambda: retry.calls)
+    env.dialogs.answer = QMessageBox.No
+    assert not w.close() and "Özet hazırlanıyor" in env.dialogs.questions[-1] and w.retrier
+    retry.gate.set()
+    wait_until(lambda: w.retrier is None)
+    assert w.close()
+
+
+@pytest.mark.parametrize("raw", [
+    {"id": "x1"}, {"id": "x1", "title": None, "duration": "abc", "chapters": "yok", "status": 5, "created": 7},
+    {"id": "x1", "status": "ok", "chapters": [None, {"start": "a"}, {"start": 5, "end": 1, "title": 3, "points": [1, {"t": "x", "text": "n"}]}]},
+    {"id": "x1", "status": "ok", "summary": "s", "duration": float("nan"), "chapters": [{"start": 0, "end": 0}, {"start": 0, "end": 0}]},
+])
+def test_broken_records_do_not_crash_pages(env, raw):
+    w = env.win
+    library.save(raw)
+    w._show_page(gui.PAGE_LIBRARY)
+    settle()
+    assert len(w.lib_page.recs) == 1
+    w._open_summary(raw, gui.PAGE_LIBRARY)
+    settle()
+    w.resize(720, 617)
+    settle()
+    assert w.sum_page.rec["title"]
+    for i in range(len(w.sum_page.rec["chapters"])):
+        w.sum_page.tl.picked.emit(i)
+    assert gui_summary.clean({"title": "id yok"}) is None and gui_summary.clean({"id": "../x"}) is None
+
+
+def test_html_in_record_is_shown_literally(env):
+    w = env.win
+    evil = "<b>kalın</b> <img src=x> &amp;"
+    rec = mkrec(title=evil, summary=evil, status="ok",
+                chapters=[{"start": 0, "end": 100.0, "title": evil, "points": [{"t": 1, "text": evil}]}])
+    library.save(rec)
+    w._show_page(gui.PAGE_LIBRARY)
+    w._open_summary(rec, gui.PAGE_LIBRARY)
+    p = w.sum_page
+    assert p.title.full() == " ".join(evil.split()) and p.title.textFormat() == Qt.PlainText
+    ov = [l for l in p.detail.findChildren(gui.QLabel) if l.objectName() == "ptText"][0]
+    assert ov.textFormat() == Qt.RichText and "&lt;b&gt;" in ov.text() and "<b>" not in ov.text()  # escape edilmiş
+    p.pick(0)
+    for l in p.detail.findChildren(gui.QLabel):
+        if evil.split()[0] in l.text():
+            assert l.textFormat() == Qt.PlainText
+    assert p.lst.item(1).data(Qt.UserRole)[1] == evil
+    for l in w.lib_page.findChildren(gui.QLabel):
+        assert l.textFormat() != Qt.RichText
+
+
+def test_summary_without_chapters_and_with_reason(env):
+    w = env.win
+    w._open_summary(mkrec(n=0, summary="Sadece özet.", reason="Bölümler videoya yazılamadı: kilitli"), gui.PAGE_MAIN)
+    p = w.sum_page
+    settle()
+    assert p.views.currentIndex() == 0 and not p.chart.isVisible() and not p.lst.isVisible()
+    texts = [l.text() for l in p.detail.findChildren(gui.QLabel)]
+    assert any("Sadece özet." in t for t in texts) and "Bölümler videoya yazılamadı: kilitli" in texts
+    assert not any("bölüm" in t for t in texts)
+
+
+def test_edge_sizes_render(env):
+    w = env.win
+    long = "Çok uzun başlık " * 40
+    for n, dur in ((1, 3600.0 * 3), (25, 3 * 3600.0), (12, 600.0)):
+        rec = mkrec(n=n, title=long, duration=dur)
+        rec["chapters"] = [dict(c, title=long) for c in rec["chapters"]]
+        w._open_summary(rec, gui.PAGE_MAIN)
+        w.sum_page.pick(n - 1)
+        settle()
+        assert w.sum_page.width() <= w.width() and w.width() == 720
+        assert gui_summary.fmt(dur) == ("3:00:00" if dur >= 3600 else "10:00")
+    assert gui_summary.slices([1] * 300, 600, 2, 14)[-1][0] >= 0  # çok bölüm: taşma/çökme yok
+
+
+def test_missing_video_disables_open(env, monkeypatch):
+    w = env.win
+    opened = []
+    monkeypatch.setattr(gui, "open_folder", opened.append)
+    f = env.tmp / "var.mkv"
+    f.write_bytes(b"0")
+    library.save(mkrec("r1", path=str(f)))
+    library.save(mkrec("r2", path=str(env.tmp / "yok.mkv"), created="2026-12-01T00:00:00"))
+    w._show_page(gui.PAGE_LIBRARY)
+    settle()
+    a, b = btns(w.lib_page, "Videoyu aç")
+    assert a.isEnabled() and not b.isEnabled() and b.toolTip() == "Video bulunamadı"
+    a.click()
+    assert opened == [str(f)]
+    w._open_rec("r2", gui.PAGE_LIBRARY)
+    assert not w.sum_page.open_btn.isEnabled()
+    w._open_video(w.sum_page.rec)  # yine de tıklanırsa çökmez, uyarı verir
+    assert env.dialogs.errors == ["Video bulunamadı."] and opened == [str(f)]
+
+
+def test_settings_insights_toggle_saved(env):
+    w = env.win
+    assert w.cfg.insights
+    w._show_page(gui.PAGE_SETTINGS)
+    assert w.insights_seg.index() == 0
+    w.insights_seg.set_index(1)
+    w._save()
+    assert w.cfg.insights is False and config.Config.load().insights is False
+    w._show_page(gui.PAGE_SETTINGS)
+    assert w.insights_seg.index() == 1
+    page = w.stack.currentWidget()
+    assert page.layout().minimumSize().height() <= w.height()  # taşmaz
+
+
+def test_drop_on_summary_or_library_goes_to_main_and_enqueues(env, still):
+    w = env.win
+    (f,) = _files(env, "d.mp4")
+    for page in (gui.PAGE_SUMMARY, gui.PAGE_LIBRARY):
+        w._show_page(page)
+        env.fake.gate = threading.Event()
+        m, acc = _enter(w, f)
+        assert acc and w.drop.isVisible()
+        w.dropEvent(QDropEvent(QPoint(5, 5), Qt.CopyAction, m, Qt.LeftButton, Qt.NoModifier))
+        assert w.stack.currentIndex() == gui.PAGE_MAIN and [j.source for j in w.q.jobs] == [str(f)]
+        env.fake.gate.set()
+        wait_until(idle(w))
+        w.q.jobs.clear()
+    w._show_page(gui.PAGE_LIBRARY)
+    w.dragLeaveEvent(None)
+    assert w.stack.currentIndex() == gui.PAGE_LIBRARY  # bırakmadan çıkınca sayfa değişmez
+
+
+def test_theme_reaches_new_pages(env):
+    w = env.win
+    w._open_summary(mkrec(), gui.PAGE_MAIN)
+    w._toggle_theme()
+    dark = w._is_dark()
+    assert (gui.theme.CUR["t"] is gui.theme.DARK) == dark
+    w._show_page(gui.PAGE_LIBRARY)
+    assert not w.lib_page.back_btn.icon().isNull() and not w.sum_page.detail.next.icon().isNull()
+    assert "chapters" in w.styleSheet() and "rowBtnDanger" in w.styleSheet()
+
+
+def test_page_changes_keep_size_stable(env):
+    w = env.win
+    w._show_page(gui.PAGE_LIBRARY)
+    s1 = w.size()
+    w._open_summary(mkrec(), gui.PAGE_LIBRARY)
+    assert w.size() == s1
+    w.sum_page.back.emit()
+    assert w.size() == s1 and w.stack.currentIndex() == gui.PAGE_LIBRARY
+
+
+def test_close_waits_for_retry_instead_of_terminating(env, retry, monkeypatch):
+    w = env.win
+    library.save(mkrec("r1", status="failed"))
+    w._start_retry("r1")
+    wait_until(lambda: retry.calls)
+    killed = []
+    monkeypatch.setattr(gui.InsightsWorker, "terminate", lambda self: killed.append(1))
+    QTimer.singleShot(300, retry.gate.set)  # deneme kapanış beklerken biter
+    assert w.close() and not killed and w.retrier.isFinished()
+
+
+def test_close_terminates_stuck_retry_after_limit(env, retry, monkeypatch):
+    w = env.win
+    library.save(mkrec("r1", status="failed"))
+    w._start_retry("r1")
+    wait_until(lambda: retry.calls)
+    monkeypatch.setattr(gui, "RETRY_CLOSE_WAIT", 0.2)
+    killed = []
+    monkeypatch.setattr(gui.InsightsWorker, "terminate", lambda self: (killed.append(1), retry.gate.set()))
+    assert w.close() and killed
+
+
+def test_open_video_only_media_files(env, monkeypatch):
+    w = env.win
+    opened = []
+    monkeypatch.setattr(gui, "open_folder", opened.append)
+    bad = env.tmp / "kotu.exe"
+    bad.write_bytes(b"0")
+    good = env.tmp / "iyi.MKV"
+    good.write_bytes(b"0")
+    library.save(mkrec("r1", path=str(bad)))
+    library.save(mkrec("r2", path=str(good), created="2026-12-01T00:00:00"))
+    w._show_page(gui.PAGE_LIBRARY)
+    settle()
+    a, b = btns(w.lib_page, "Videoyu aç")
+    assert not a.isEnabled() and b.isEnabled()
+    w._open_video(gui_summary.clean(library.load("r1")))
+    assert opened == [] and env.dialogs.errors == ["Video bulunamadı."]
+    w._open_video(gui_summary.clean(library.load("r2")))
+    assert opened == [str(good)]
+
+
+def test_tooltips_escape_external_text(env):
+    w = env.win
+    evil = "<b>x</b> & y"
+    lbl = ElidedLabel("rowTitle")
+    lbl.set_full(evil)
+    assert lbl.toolTip() == "<p>&lt;b&gt;x&lt;/b&gt; &amp; y</p>" and ElidedLabel("rowTitle").toolTip() == ""
+    from PySide6.QtGui import QTextDocument
+    d = QTextDocument()
+    d.setHtml(lbl.toolTip())
+    assert d.toPlainText() == evil  # düz metin doğru görünür, & iki kez kaçmaz
+    w._open_summary(mkrec(chapters=[{"start": 0, "end": 100.0, "title": evil, "points": []}], n=1), gui.PAGE_MAIN)
+    tl = w.sum_page.tl
+    tl.resize(600, 30)
+    tl.mouseMoveEvent(_move(tl, 100))
+    d.setHtml(tl.toolTip())
+    assert evil in d.toPlainText()
+
+
+def _move(widget, x):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    return QMouseEvent(QEvent.MouseMove, QPointF(x, 10), QPointF(x, 10), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+
+
+def test_skipped_with_setting_off_offers_summary_button(env, retry):
+    w = env.win
+    library.save(mkrec("r1", status="skipped", reason="Özet ayarı kapalı"))
+    library.save(mkrec("r2", status="skipped", reason="Şarkı", created="2026-12-01T00:00:00"))
+    library.save(mkrec("r3", status="skipped", reason="Video 3 dakikadan kısa", created="2026-11-01T00:00:00"))
+    w._show_page(gui.PAGE_LIBRARY)
+    settle()
+    assert len(btns(w.lib_page, "Özet çıkar")) == 1
+    btns(w.lib_page, "Özet çıkar")[0].click()
+    p = w.sum_page
+    assert p.rec["id"] == "r1" and w.retrier is not None and p.retry_btn.text() == "Özet hazırlanıyor…" and p.msg_h.text() == "Özet hazırlanıyor"  # tek tık: sayfa açılır, deneme başlar
+    retry.gate.set()
+    wait_until(lambda: w.retrier is None)
+    assert p.views.currentIndex() == 0 and library.load("r1")["status"] == "ok"
+    for rid in ("r2", "r3"):
+        w._open_rec(rid, gui.PAGE_LIBRARY)
+        assert not p.retry_btn.isVisibleTo(p)

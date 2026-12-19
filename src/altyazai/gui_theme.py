@@ -29,7 +29,10 @@ ICONS = {
     "gear": '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
     "chevron-left": '<path d="M15 6l-6 6 6 6"/>',
     "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "library": '<rect x="3" y="4" width="18" height="6" rx="3"/><rect x="3" y="14" width="18" height="6" rx="3"/>',
+    "chevron-right": '<path d="M9 6l6 6-6 6"/>',
 }
+CUR = {"t": LIGHT}  # çizim widget'ları (zaman çizgisi, bölüm listesi) bu belirteçleri okur; MainWindow tema değişince günceller
 
 
 def load_fonts() -> None:
@@ -141,6 +144,22 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: tran
 #rowState[state="fail"] {{ color: {t['error']}; }}
 #rowBtn {{ background: transparent; color: {t['link']}; font-size: 13px; font-weight: 500; border-radius: 8px; padding: 0 8px; }}
 #rowBtn:hover {{ background: {t['hover']}; color: {t['link_hover']}; }}
+#rowBtn:disabled {{ color: {t['muted']}; background: transparent; }}
+/* özet ve videolarım */
+#mono {{ font-family: 'JetBrains Mono'; font-size: 12px; color: {t['muted']}; }}
+#ptText {{ font-size: 14px; }}
+#libTitle {{ font-size: 14px; font-weight: 500; }}
+#libMeta {{ font-size: 12px; color: {t['muted']}; }}
+#libErr {{ font-size: 12px; color: {t['error']}; }}
+#rowBtnMute {{ background: transparent; color: {t['muted']}; font-size: 13px; font-weight: 500; border-radius: 8px; padding: 0 8px; }}
+#rowBtnMute:hover {{ background: {t['hover']}; color: {t['text']}; }}
+#rowBtnMute:disabled {{ color: {t['border']}; background: transparent; }}
+#rowBtnDanger {{ background: transparent; color: {t['error']}; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 0 8px; }}
+#rowBtnDanger:hover {{ background: {t['hover']}; }}
+#ghost:disabled {{ color: {t['muted']}; background: transparent; }}
+QListWidget#chapters {{ background: transparent; border: 0; outline: 0; }}
+QScrollArea#pane {{ background: transparent; border: 0; }}
+#paneBody {{ background: transparent; }}
 QComboBox::drop-down {{ border: 0; width: 24px; }}
 QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}
 QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border']};

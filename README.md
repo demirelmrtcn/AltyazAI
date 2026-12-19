@@ -82,6 +82,14 @@ Live mode has not been tested on macOS yet.
 <td valign="top"><b>Queue several videos</b><br>They run one after another. If one fails, the rest continue.</td>
 </tr>
 <tr>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/summary-dark.png"><img src="docs/images/summary-light.png" alt="The summary screen: a chapter timeline, a chapter list and the key points of the chosen chapter" width="400"></picture></td>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/library-dark.png"><img src="docs/images/library-light.png" alt="My videos: every processed video with its chapter strip" width="400"></picture></td>
+</tr>
+<tr>
+<td valign="top"><b>Get chapters and a summary</b><br>Long videos get chapters, a short summary and the key points of each chapter. Click a chapter on the timeline or in the list to read it.</td>
+<td valign="top"><b>Find your videos again</b><br>"Videolarım" lists every video you processed. Open its summary, play the video, or delete the record.</td>
+</tr>
+<tr>
 <td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/live-dark.png"><img src="docs/images/live-light.png" alt="Live mode" width="400"></picture></td>
 <td width="50%" align="center"><img src="docs/images/overlay.png" alt="Live subtitle strip" width="400"></td>
 </tr>
@@ -91,7 +99,7 @@ Live mode has not been tested on macOS yet.
 </tr>
 </table>
 
-- **One clean file.** You get a single `.mkv` whose Turkish track can be switched on and off. Video and audio are not re-encoded.
+- **One clean file.** You get a single `.mkv` whose Turkish track can be switched on and off. Video and audio are not re-encoded. The chapters are written into the same file, and the summary stays in the app's own library: nothing else is placed next to your video.
 - **Resumes.** If a job is interrupted, run the same source again and it continues from the last finished step.
 - **Songs.** When no speech is found, the app searches again for lyrics.
 
@@ -103,6 +111,8 @@ The app's interface is in Turkish. The main labels are:
 | İndir | Start | Başlat / Durdur | Start / Stop |
 | Bekliyor | Waiting | İşleniyor | Working |
 | Bitti | Done | Kaldır | Remove |
+| Özet | Summary | Videolarım | My videos |
+| Yeniden dene | Retry | Kaydı sil | Delete the record |
 
 ## How it works
 
@@ -111,10 +121,11 @@ flowchart LR
   A["Link or file"] --> B["Whisper<br/>speech to text"]
   B --> C["Ollama or Claude<br/>translation"]
   G[("glossary.txt")] -. terms kept in English .-> C
-  C --> D[".mkv with a<br/>Turkish track"]
+  C --> I["Chapters and<br/>summary"]
+  I --> D[".mkv with a Turkish track<br/>and chapters"]
 ```
 
-With Ollama, both transcription and translation run on your machine. The Claude API is optional; if you choose it, the subtitle text is sent to Anthropic.
+With Ollama, both transcription and translation run on your machine. The Claude API is optional; if you choose it, the subtitle text, and the text used for the chapters and the summary, is sent to Anthropic.
 
 ## Guides
 
@@ -137,8 +148,26 @@ uv run altyazai canli                                # live subtitles
 | `--model NAME` | Translation model |
 | `--cookies-browser firefox` | Read YouTube cookies from a browser |
 | `--cookies-file cookies.txt` | Use an exported cookie file |
+| `--ozetsiz` | Skip chapters and summary |
 
 If any source fails, the others still run and the exit code is 1.
+
+</details>
+
+<details>
+<summary><b>🗂️ Chapters, summary and "Videolarım"</b></summary>
+
+- **Chapters in the video.** They are written into the `.mkv`, so VLC and mpv list them in their chapter menu. If the video already has its own chapters (for example a YouTube video with chapters), those are used and their titles are translated to Turkish. Chapters already inside a local file stay as they are in the new video; the app shows the translated titles.
+- **What is skipped.** Videos shorter than 3 minutes and songs get no chapters or summary.
+- **If the summary fails.** The video is still delivered with its subtitles. Open "Videolarım" and press "Yeniden dene" to try the summary again.
+- **Turning it off.** Set "Bölüm ve özet çıkar" to "Kapalı" in the settings, or add `--ozetsiz` on the command line. A video skipped this way gets an "Özet çıkar" button in "Videolarım".
+- **Where the records are.** Each video has a small JSON record (summary, chapters, translated lines). "Kaydı sil" deletes only that record, never the video.
+
+| System | Library folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\AltyazAI\kutuphane` |
+| macOS | `~/Library/Application Support/AltyazAI/kutuphane` |
+| Linux | `$XDG_DATA_HOME/AltyazAI/kutuphane` (`~/.local/share/AltyazAI/kutuphane` by default) |
 
 </details>
 
@@ -180,14 +209,14 @@ Edit `src/altyazai/glossary.txt`, one term per line. Upper and lower case do not
 <details>
 <summary><b>☁️ Translating with the Claude API</b></summary>
 
-In the settings, set the provider to "Claude API" and enter your key, or set the `ANTHROPIC_API_KEY` environment variable. On the command line, add `--provider anthropic`. A one-hour video costs roughly $0.02 with Haiku 5.5 (estimate).
+In the settings, set the provider to "Claude API" and enter your key, or set the `ANTHROPIC_API_KEY` environment variable. On the command line, add `--provider anthropic`. The chapters and the summary are then written by Claude too, so their text is also sent to Anthropic. A one-hour video costs roughly $0.02 with Haiku 5.5 (estimate).
 
 </details>
 
 <details>
 <summary><b>⚙️ Settings file</b></summary>
 
-The settings page covers the Ollama model, Whisper model, output folder and translation provider. They are stored in `config.json`:
+The settings page covers the Ollama model, Whisper model, output folder, translation provider and the "Bölüm ve özet çıkar" switch. They are stored in `config.json`:
 
 | System | Folder |
 |---|---|
@@ -240,6 +269,7 @@ Some players in exclusive full screen hide other windows. Use windowed or border
 ## Limits
 
 - Translation quality depends on the model. Small local models make mistakes now and then.
+- Summaries and chapter titles are written by a small local model and can contain mistakes. Check anything important against the video.
 - Lyrics can be misheard under loud music.
 - Live mode is untested on macOS.
 
@@ -251,11 +281,14 @@ Some players in exclusive full screen hide other windows. Use windowed or border
 ```
 src/altyazai/
   cli.py          command line entry point
-  gui.py          PySide6 main window (home, settings, queue, drag and drop)
+  gui.py          PySide6 main window (home, settings, queue, drag and drop, summary retry)
+  gui_summary.py  summary and "Videolarım" screens (chapter timeline, list, records)
   gui_theme.py    light/dark colours, icons, fonts
   gui_widgets.py  segmented switch, progress bar, queue list, drop screen
   config.py       user settings (JSON), job folder location
-  pipeline.py     resolve source -> preflight -> download -> transcribe -> translate -> embed, resume
+  pipeline.py     resolve source -> preflight -> download -> transcribe -> translate -> chapters and summary -> embed, resume, summary retry
+  insights.py     chapters, summary and key points from the transcript
+  library.py      one JSON record per video (summary, chapters, lines)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), song pass
   translate.py    translation (Ollama / Claude) and term protection
   subtitles.py    srt/vtt read and write, line splitting, embedding into mkv

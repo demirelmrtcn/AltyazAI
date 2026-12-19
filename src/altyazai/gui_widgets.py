@@ -1,4 +1,5 @@
 """GUI parçaları: segmentli denetim, ilerleme bloğu, kuyruk listesi."""
+import html
 import sys
 
 from PySide6.QtCore import QEasingCurve, QElapsedTimer, QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
@@ -7,6 +8,11 @@ from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
     QWidget,
 )
+
+
+def tip(text: str) -> str:
+    """Dış kaynaklı metin için tooltip: Qt tooltip'i zengin metin sayar; kaçırılmış metin düz görünür (boşsa tooltip yok)."""
+    return f"<p>{html.escape(text)}</p>" if text else ""
 
 
 class Segmented(QFrame):
@@ -142,9 +148,11 @@ class ProgressBlock(QWidget):
     """Progress2 tasarımı: ADIM n / 4, başlık, yüzde, ince çubuk, sol ayrıntı, sağ kalan süre."""
 
     link_clicked = Signal()
+    summary_clicked = Signal()
 
     def __init__(self):
         super().__init__()
+        self._summary = False  # bitti satırında "Özet" bağlantısı da var mı
         self.step = QLabel(objectName="stepLbl")
         f = self.step.font()
         f.setLetterSpacing(QFont.AbsoluteSpacing, 0.72)  # .06em x 12 px
@@ -156,7 +164,7 @@ class ProgressBlock(QWidget):
         self.detail.setMinimumWidth(0)
         self.right = QLabel(objectName="detail", textFormat=Qt.RichText)
         self.right.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.right.linkActivated.connect(lambda _: self.link_clicked.emit())
+        self.right.linkActivated.connect(lambda href: (self.summary_clicked if href == "summary" else self.link_clicked).emit())
         self.muted, self.link = "#4b5563", "#0f766e"
 
         left = QVBoxLayout()
@@ -184,7 +192,8 @@ class ProgressBlock(QWidget):
             self.right.setText(self._open_link())
 
     def _open_link(self) -> str:
-        return f'<a href="open" style="color:{self.link}"><span style="color:{self.link}">Klasörü aç</span></a>'
+        link = lambda href, text: f'<a href="{href}" style="color:{self.link}"><span style="color:{self.link}">{text}</span></a>'
+        return (link("summary", "Özet") + "&nbsp;&nbsp;&nbsp;&nbsp;" if self._summary else "") + link("open", "Klasörü aç")
 
     def _set_pct(self, p: int) -> None:
         self.pct.setText(f'{p}<span style="font-size:16px; color:{self.muted}; font-family:Inter; font-weight:400">%</span>')
@@ -198,7 +207,8 @@ class ProgressBlock(QWidget):
         self.detail.setText(detail)
         self.right.setText(remaining)
 
-    def show_done(self, detail: str, title: str = "Altyazı eklendi") -> None:
+    def show_done(self, detail: str, title: str = "Altyazı eklendi", summary: bool = False) -> None:
+        self._summary = summary
         self.bar.run(False)
         self.step.setText("TAMAMLANDI")
         self.title.setText(title)
@@ -224,7 +234,7 @@ class ElidedLabel(QLabel):
 
     def set_full(self, text: str) -> None:
         self._full = text
-        self.setToolTip(text)
+        self.setToolTip(tip(text))
         self._elide()
 
     def full(self) -> str:
@@ -239,10 +249,11 @@ class ElidedLabel(QLabel):
 
 
 class QueueList(QScrollArea):
-    """Sade kaydırılabilir iş listesi: başlık + durum; bekleyende "Kaldır", başarısızda "Yeniden dene"."""
+    """Sade kaydırılabilir iş listesi: başlık + durum; bekleyende "Kaldır", başarısızda "Yeniden dene", özeti olan bitende "Özet"."""
 
     remove = Signal(object)
     retry = Signal(object)
+    summary = Signal(object)
     ROW_H, GAP, MAX_ROWS = 48, 6, 3
 
     def __init__(self):
@@ -309,14 +320,15 @@ class QueueList(QScrollArea):
         state.setProperty("state", job.state)
         lay.addLayout(col, 1)
         lay.addWidget(state)
-        acts = {"wait": [("Kaldır", self.remove)], "fail": [("Yeniden dene", self.retry), ("Kaldır", self.remove)]}
+        acts = {"wait": [("Kaldır", self.remove)], "fail": [("Yeniden dene", self.retry), ("Kaldır", self.remove)],
+                "done": [("Özet", self.summary)] if getattr(job, "summary_id", "") else []}
         for label, sig in acts.get(job.state, []):
             b = QPushButton(label, objectName="rowBtn")
             b.setFixedHeight(32)
             b.setCursor(Qt.PointingHandCursor)
             b.setAccessibleName(f"{label}: {job.title}")
             if job.state == "fail":
-                b.setToolTip(job.error)
+                b.setToolTip(tip(job.error))
             b.clicked.connect(lambda _=False, sig=sig: sig.emit(job))
             lay.addWidget(b)
         return row

@@ -60,6 +60,10 @@ def load_model(name: str = "large-v3-turbo"):
 MUSIC_BELOW = 0.3  # konuşma algılayıcısı sesin bundan azını konuşma sayarsa şarkı olabilir
 
 
+class Lyrics(list):
+    """VAD'siz şarkı geçişinin sonucu (çağıran şarkı olduğunu bilsin)."""
+
+
 def _words(segs: list[Segment]) -> int:
     return sum(len(s.text.split()) for s in segs)
 
@@ -88,7 +92,7 @@ def _fw(model, audio, on_progress=None) -> list[Segment]:
                               word_timestamps=True, hallucination_silence_threshold=2)
             sung = [s for s in sung if not is_hallucination(s.text)]
             if _words(sung) > 2 * _words(out):
-                return sung
+                return Lyrics(sung)
         return out
     except RuntimeError:
         if model.device == "cpu":
@@ -108,7 +112,7 @@ def _decode(path: str) -> np.ndarray:
 
 
 def transcribe(audio, model_name: str = "large-v3-turbo", on_progress=None) -> list[Segment]:
-    """on_progress(işlenen_sn, toplam_sn) her segmentte çağrılır (yalnız faster-whisper)."""
+    """on_progress(işlenen_sn, toplam_sn) her segmentte çağrılır (yalnız faster-whisper). Şarkı sözü bulunduysa Lyrics döner."""
     model = load_model(model_name)  # Intel Mac'te açık hata verir
     if isinstance(audio, (str, os.PathLike)):
         audio = _decode(str(audio))

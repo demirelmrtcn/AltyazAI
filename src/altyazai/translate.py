@@ -1,6 +1,7 @@
 """İngilizce -> Türkçe altyazı çevirisi (Ollama ya da Anthropic). Sözlük terimleri İngilizce kalır."""
 import json
 import re
+import urllib.error
 import urllib.request
 from functools import lru_cache
 
@@ -36,20 +37,26 @@ def _system(must_keep: list[str] | None = None) -> str:
     return s
 
 
-def _call(system: str, user: str, cfg: Config, timeout: float = 600) -> str:
+def _call(system: str, user: str, cfg: Config, timeout: float = 600, think: bool = False) -> str:
+    """think: Ollama modeli yanıttan önce düşünür (yavaş, daha güvenilir); desteklemeyen modelde düşünmeden sorulur."""
     if cfg.provider == "anthropic":
         import anthropic
         client = anthropic.Anthropic(api_key=cfg.api_key(), timeout=timeout)
         r = client.messages.create(model=cfg.anthropic_model, max_tokens=4096, temperature=0.2,
                                    system=system, messages=[{"role": "user", "content": user}])
         return "".join(b.text for b in r.content if b.type == "text")
-    body = {"model": cfg.ollama_model, "stream": False, "think": False, "keep_alive": "2m",
+    body = {"model": cfg.ollama_model, "stream": False, "think": think, "keep_alive": "2m",
             "options": {"temperature": 0.2, "num_ctx": 8192},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     req = urllib.request.Request(cfg.ollama_url.rstrip("/") + "/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)["message"]["content"]
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)["message"]["content"]
+    except urllib.error.HTTPError as e:
+        if think and e.code == 400:  # "does not support thinking"
+            return _call(system, user, cfg, timeout)
+        raise
 
 
 _LINE = re.compile(r"^\s*(\d+)\s*(?::\s*|[.)\-]\s+|[.)\-]$)(.*)$")  # "3.5 milyon" madde sayılmaz

@@ -1,8 +1,10 @@
 """Altyazı okuma/yazma, bölme ve videoya gömme."""
 import html
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -44,17 +46,22 @@ _TIME = re.compile(r"^\s*([\d:.,]+)\s*-->\s*([\d:.,]+)")
 
 
 def _parse(text: str) -> list[Segment]:
-    segs = []
+    """vtt/srt gövdesi. Blok içindeki her zaman satırı yeni cue başlatır (HLS vtt'lerde cue'lar boş satırsız art arda gelir);
+    srt sıra numarası metne karışmaz; ardışık aynı (zaman + metin) cue bir kez alınır."""
+    segs: list[Segment] = []
     for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
         lines = block.split("\n")
+        cues: list[list] = []
         for i, line in enumerate(lines):
             m = _TIME.match(line)
             if m:
-                body = " ".join(l.strip() for l in lines[i + 1:] if l.strip())
-                body = re.sub(r"<[^>]+>", "", body).strip()  # vtt/html etiketleri
-                if body:
-                    segs.append(Segment(_sec(m[1]), _sec(m[2]), body))
-                break
+                cues.append([_sec(m[1]), _sec(m[2]), []])
+            elif cues and not (line.strip().isdigit() and i + 1 < len(lines) and _TIME.match(lines[i + 1])):
+                cues[-1][2].append(line.strip())
+        for start, end, body in cues:
+            body = re.sub(r"<[^>]+>", "", " ".join(l for l in body if l)).strip()  # vtt/html etiketleri
+            if body and not (segs and (segs[-1].start, segs[-1].end, segs[-1].text) == (start, end, body)):
+                segs.append(Segment(start, end, body))
     return segs
 
 
@@ -196,26 +203,103 @@ def _subtitle_codecs(video_path) -> list[str]:
     return [m[2] for m in _STREAM.finditer(r.stderr) if m[1] == "Subtitle"]
 
 
-def embed(video_path, srt_path, out_path) -> Path:
+def _unescape(s: str) -> str:
+    return re.sub(r"\\(.)", r"\1", s, flags=re.S)
+
+
+def media_info(path) -> tuple[float | None, list[dict]]:
+    """(süre sn, videonun kendi bölümleri [{start, end, title}]); ffprobe yok, `ffmpeg -i ... -f ffmetadata -` okunur."""
+    try:
+        r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path), "-f", "ffmetadata", "-"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):  # ffmpeg yok, takıldı ya da dosya açılamadı
+        return None, []
+    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr)
+    duration = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
+    chapters = []
+    for block in r.stdout.split("[CHAPTER]")[1:]:
+        block = re.split(r"\n\[", block)[0]
+        kv = {k: v for k, v in re.findall(r"^(\w+)=((?:[^\n\\]|\\.|\\\n)*)$", block, re.M | re.S)}
+        try:
+            n, d = (kv.get("TIMEBASE") or "1/1000000000").split("/")
+            tb = int(n) / int(d)
+            chapters.append({"start": int(kv["START"]) * tb, "end": int(kv["END"]) * tb, "title": _unescape(kv.get("title", ""))})
+        except (KeyError, ValueError, ZeroDivisionError):
+            continue
+    return duration, chapters
+
+
+def _esc(s: str) -> str:
+    """ffmetadata kaçışı: = ; # \\ ters eğik çizgiyle. Satır sonu boşluk olur, sondaki \\ atılır (ffmpeg kaçışlı satır sonunu ve satır sonundaki \\\\ çiftini yanlış okuyup başlığı bozuyor)."""
+    return re.sub(r"([=;#\\])", r"\\\1", " ".join(s.split()).rstrip("\\"))
+
+
+def ffmetadata(chapters: list[dict]) -> str:
+    """ffmpeg'in ffmetadata dosyası: yalnız bölümler (genel metadata kaynaktan -map_metadata ile gelir)."""
+    out = [";FFMETADATA1"]
+    for c in chapters:
+        start = round(c["start"] * 1000)
+        out += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={start}", f"END={max(round(c['end'] * 1000), start + 1)}", f"title={_esc(c['title'])}"]
+    return "\n".join(out) + "\n"
+
+
+def _meta_file(chapters: list[dict], folder) -> str:
+    fd, name = tempfile.mkstemp(dir=folder, prefix=".altyazai-", suffix=".ffmeta")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(ffmetadata(chapters))
+    return name
+
+
+def write_chapters(mkv, chapters: list[dict]) -> None:
+    """Var olan mkv'ye bölümleri -c copy ile yazar (tüm kanallar, dil ve varsayılan durumu aynen); geçici dosya + atomik değiştirme.
+    Hata olursa mkv'ye dokunulmaz."""
+    mkv = Path(mkv)
+    meta = tmp = None
+    try:
+        meta = _meta_file(chapters, mkv.parent)
+        fd, tmp = tempfile.mkstemp(dir=mkv.parent, prefix=".altyazai-", suffix=".part")
+        os.close(fd)
+        r = subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(mkv), "-i", meta, "-map", "0", "-map_metadata", "0",
+                            "-map_chapters", "1", "-c", "copy", "-f", "matroska", tmp], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode:
+            raise RuntimeError(f"ffmpeg bölümleri yazamadı: {r.stderr[-300:]}")
+        os.replace(tmp, mkv)
+    finally:
+        for f in (tmp, meta):
+            if f:
+                Path(f).unlink(missing_ok=True)
+
+
+def embed(video_path, srt_path, out_path, chapters: list[dict] | None = None) -> Path:
     """Türkçe altyazı ilk altyazı kanalı ve tek varsayılan olur; video/ses kopyalanır, veri kanalları atlanır.
-    Kaynağın altyazıları korunur; hiçbiri gömülemezse yalnız Türkçe ile yeniden denenir."""
+    Kaynağın altyazıları korunur; hiçbiri gömülemezse yalnız Türkçe ile yeniden denenir.
+    chapters verilirse yazılır; verilmezse kaynağın kendi bölümleri (varsa) olduğu gibi geçer."""
     out = Path(out_path)
     codecs = _subtitle_codecs(video_path)
+    meta = _meta_file(chapters, out.parent) if chapters else None
 
     def run(keep: list[str]) -> subprocess.CompletedProcess:
-        cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(video_path), "-i", str(srt_path),
-               "-map", "0:v?", "-map", "0:a?", "-map", "1:0"]
+        cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(video_path), "-i", str(srt_path)]
+        if meta:
+            cmd += ["-i", meta]
+        cmd += ["-map", "0:v?", "-map", "0:a?", "-map", "1:0"]
         for k in range(len(keep)):
             cmd += ["-map", f"0:s:{k}"]
+        if meta:
+            cmd += ["-map_metadata", "0", "-map_chapters", "2"]  # genel metadata kaynaktan, bölümler dosyadan
         cmd += ["-c", "copy", "-c:s:0", "srt"]
         cmd += [a for k, c in enumerate(keep, 1) if c in _TO_SRT for a in (f"-c:s:{k}", "srt")]
         cmd += ["-disposition:s", "0", "-disposition:s:0", "default",
                 "-metadata:s:s:0", "language=tur", "-metadata:s:s:0", "title=Türkçe", "-f", "matroska", str(out)]
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
-    r = run(codecs)
-    if r.returncode and codecs:
-        r = run([])
+    try:
+        r = run(codecs)
+        if r.returncode and codecs:
+            r = run([])
+    finally:
+        if meta:
+            Path(meta).unlink(missing_ok=True)
     if r.returncode:
         raise RuntimeError(f"ffmpeg altyazıyı gömemedi: {r.stderr[-500:]}")
     return out
