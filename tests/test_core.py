@@ -242,3 +242,35 @@ def test_embed_unembeddable_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "_subtitle_codecs", lambda p: ["bogus_codec"])  # yanlış codec bildirimi -> ilk deneme patlar
     out = embed(movtext, srt, tmp_path / "o.mkv")
     assert _subs(out) == [("tur", True, "subrip")]  # kaynak altyazısı bırakıldı, iş çökmedi
+
+
+def test_vtt_hls_duplicate_cues_without_blank_line():
+    vtt = ("WEBVTT\n\n00:00:26.000 --> 00:00:28.000\nso here we are\n\n"
+           "00:00:28.491 --> 00:00:30.904\nin all of X\n00:00:28.491 --> 00:00:30.904\nin all of X\n\n"
+           "00:00:30.904 --> 00:00:33.000\nnext line\n00:00:33.000 --> 00:00:35.000\nand another\n")
+    got = parse_vtt(vtt)
+    assert [(s.start, s.text) for s in got] == [(26.0, "so here we are"), (28.491, "in all of X"), (30.904, "next line"), (33.0, "and another")]
+    assert not any("-->" in s.text for s in got)
+
+
+def test_srt_index_not_in_text_and_repeats_dropped():
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nHello\n2\n00:00:02,000 --> 00:00:03,000\n42\n\n3\n00:00:03,000 --> 00:00:04,000\nBye\n"
+    from altyazai.subtitles import _parse
+    assert [s.text for s in _parse(srt)] == ["Hello", "42", "Bye"]  # gerçek metin '42' kalır, sıra numarası karışmaz
+    same = "00:00:01.000 --> 00:00:02.000\nA\n\n00:00:01.000 --> 00:00:02.000\nA\n\n00:00:02.000 --> 00:00:03.000\nA\n"
+    assert len(_parse(same)) == 2  # yalnız aynı zaman + metin tekrarı atılır
+
+
+def test_think_falls_back_when_model_cannot_think(monkeypatch):
+    import io
+    import json
+    import urllib.error
+    sent = []
+
+    def urlopen(req, timeout=None):
+        sent.append(json.loads(req.data)["think"])
+        if sent[-1]:
+            raise urllib.error.HTTPError(req.full_url, 400, "does not support thinking", {}, None)
+        return io.BytesIO(b'{"message": {"content": "tamam"}}')
+    monkeypatch.setattr(T.urllib.request, "urlopen", urlopen)
+    assert T._call("s", "u", Config(provider="ollama"), think=True) == "tamam" and sent == [True, False]

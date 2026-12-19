@@ -82,6 +82,14 @@ Canlı mod macOS'ta henüz denenmedi.
 <td valign="top"><b>Birden çok videoyu sıraya koy</b><br>Sırayla işlenirler. Biri hata verirse diğerleri sürer.</td>
 </tr>
 <tr>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/summary-dark.png"><img src="docs/images/summary-light.png" alt="Özet ekranı: bölüm zaman çizgisi, bölüm listesi ve seçili bölümün ana noktaları" width="400"></picture></td>
+<td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/library-dark.png"><img src="docs/images/library-light.png" alt="Videolarım: işlenen her video ve bölüm şeridi" width="400"></picture></td>
+</tr>
+<tr>
+<td valign="top"><b>Bölümler ve özet al</b><br>Uzun videolara bölümler, kısa bir özet ve her bölümün ana noktaları çıkarılır. Okumak için zaman çizgisinden ya da listeden bir bölüm seç.</td>
+<td valign="top"><b>Videolarını yeniden bul</b><br>"Videolarım", işlediğin her videoyu listeler. Özetini aç, videoyu oynat ya da kaydı sil.</td>
+</tr>
+<tr>
 <td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/live-dark.png"><img src="docs/images/live-light.png" alt="Canlı mod" width="400"></picture></td>
 <td width="50%" align="center"><img src="docs/images/overlay.png" alt="Canlı altyazı şeridi" width="400"></td>
 </tr>
@@ -91,7 +99,7 @@ Canlı mod macOS'ta henüz denenmedi.
 </tr>
 </table>
 
-- **Tek temiz dosya.** Türkçe altyazısı açılıp kapatılabilen tek bir `.mkv` alırsın. Video ve ses yeniden kodlanmaz.
+- **Tek temiz dosya.** Türkçe altyazısı açılıp kapatılabilen tek bir `.mkv` alırsın. Video ve ses yeniden kodlanmaz. Bölümler aynı dosyanın içine yazılır, özet uygulamanın kendi kütüphanesinde durur: videonun yanına başka dosya konmaz.
 - **Kaldığı yerden sürer.** İş yarıda kesilirse aynı kaynağı yeniden çalıştır; biten son adımdan devam eder.
 - **Şarkılar.** Konuşma bulunamazsa uygulama şarkı sözlerini ayrıca arar.
 
@@ -102,10 +110,11 @@ flowchart LR
   A["Bağlantı ya da dosya"] --> B["Whisper<br/>sesi yazıya döker"]
   B --> C["Ollama ya da Claude<br/>çevirir"]
   G[("glossary.txt")] -. İngilizce kalan terimler .-> C
-  C --> D["Türkçe altyazılı<br/>.mkv"]
+  C --> I["Bölümler ve<br/>özet"]
+  I --> D["Türkçe altyazılı ve<br/>bölümlü .mkv"]
 ```
 
-Ollama ile hem ses çözme hem çeviri kendi bilgisayarında yapılır. Claude API isteğe bağlıdır; onu seçersen altyazı metni Anthropic'e gönderilir.
+Ollama ile hem ses çözme hem çeviri kendi bilgisayarında yapılır. Claude API isteğe bağlıdır; onu seçersen altyazı metni ile bölüm ve özet için kullanılan metin Anthropic'e gönderilir.
 
 ## Rehberler
 
@@ -126,8 +135,26 @@ uv run altyazai canli                           # canlı altyazı
 | `--model AD` | Çeviri modeli |
 | `--cookies-browser firefox` | YouTube çerezlerini tarayıcıdan okur |
 | `--cookies-file cookies.txt` | Dışa aktarılmış çerez dosyasını kullanır |
+| `--ozetsiz` | Bölüm ve özet çıkarmaz |
 
 Bir kaynak hata verirse diğerleri yine işlenir ve çıkış kodu 1 olur.
+
+</details>
+
+<details>
+<summary><b>🗂️ Bölümler, özet ve "Videolarım"</b></summary>
+
+- **Videodaki bölümler.** `.mkv` dosyasının içine yazılır; VLC ve mpv bunları bölüm menüsünde gösterir. Videonun kendi bölümleri varsa (örneğin bölümlü bir YouTube videosu) onlar kullanılır ve başlıkları Türkçeye çevrilir. Yerel dosyanın içindeki bölümler yeni videoda olduğu gibi kalır; çevrilmiş başlıklar uygulamada görünür.
+- **Atlananlar.** 3 dakikadan kısa videolara ve şarkılara bölüm ya da özet çıkarılmaz.
+- **Özet başarısız olursa.** Video altyazısıyla yine teslim edilir. "Videolarım"ı aç ve özeti yeniden denemek için "Yeniden dene"ye bas.
+- **Kapatmak.** Ayarlar'da "Bölüm ve özet çıkar"ı "Kapalı" yap ya da komut satırında `--ozetsiz` ekle. Böyle atlanan videoda "Videolarım"da "Özet çıkar" düğmesi çıkar.
+- **Kayıtlar nerede.** Her video için küçük bir JSON kaydı tutulur (özet, bölümler, çevrilen satırlar). "Kaydı sil" yalnız o kaydı siler, videoyu hiç silmez.
+
+| Sistem | Kütüphane klasörü |
+|---|---|
+| Windows | `%LOCALAPPDATA%\AltyazAI\kutuphane` |
+| macOS | `~/Library/Application Support/AltyazAI/kutuphane` |
+| Linux | `$XDG_DATA_HOME/AltyazAI/kutuphane` (varsayılan `~/.local/share/AltyazAI/kutuphane`) |
 
 </details>
 
@@ -169,14 +196,14 @@ Klasör iş başarıyla bitince silinir; 7 günden eski kalıntılar bir sonraki
 <details>
 <summary><b>☁️ Claude API ile çeviri</b></summary>
 
-Ayarlar'da sağlayıcıyı "Claude API" yap ve anahtarını gir ya da `ANTHROPIC_API_KEY` ortam değişkenini kullan. Komut satırında `--provider anthropic` ekle. 1 saatlik video Haiku 5.5 ile yaklaşık 0,02 $ tutar (tahmin).
+Ayarlar'da sağlayıcıyı "Claude API" yap ve anahtarını gir ya da `ANTHROPIC_API_KEY` ortam değişkenini kullan. Komut satırında `--provider anthropic` ekle. Bölümleri ve özeti de Claude yazar; bu metin de Anthropic'e gider. 1 saatlik video Haiku 5.5 ile yaklaşık 0,02 $ tutar (tahmin).
 
 </details>
 
 <details>
 <summary><b>⚙️ Ayar dosyası</b></summary>
 
-Ollama modeli, Whisper modeli, çıktı klasörü ve çeviri sağlayıcısı Ayarlar sayfasından değişir. Ayarlar `config.json` dosyasında durur:
+Ollama modeli, Whisper modeli, çıktı klasörü, çeviri sağlayıcısı ve "Bölüm ve özet çıkar" anahtarı Ayarlar sayfasından değişir. Ayarlar `config.json` dosyasında durur:
 
 | Sistem | Klasör |
 |---|---|
@@ -229,6 +256,7 @@ Bazı oynatıcılar tam ekranda diğer pencereleri gizler. Pencereli ya da kenar
 ## Sınırlar
 
 - Çeviri kalitesi modele bağlıdır. Küçük yerel modeller ara sıra hata yapar.
+- Özetleri ve bölüm başlıklarını küçük bir yerel model yazar; hata içerebilir. Önemli bir bilgiyi videodan kontrol et.
 - Şarkı sözleri yoğun müzik altında yanlış duyulabilir.
 - Canlı mod macOS'ta denenmedi.
 
@@ -240,11 +268,14 @@ Bazı oynatıcılar tam ekranda diğer pencereleri gizler. Pencereli ya da kenar
 ```
 src/altyazai/
   cli.py          komut satırı girişi
-  gui.py          PySide6 ana pencere (ana ekran, ayarlar, kuyruk, sürükle-bırak)
+  gui.py          PySide6 ana pencere (ana ekran, ayarlar, kuyruk, sürükle-bırak, özeti yeniden deneme)
+  gui_summary.py  özet ve "Videolarım" ekranları (bölüm zaman çizgisi, liste, kayıtlar)
   gui_theme.py    açık/koyu tema renkleri, simgeler, yazı tipleri
   gui_widgets.py  sekme düğmesi, ilerleme çubuğu, kuyruk listesi, bırakma ekranı
   config.py       kullanıcı ayarları (JSON), çalışma klasörünün yeri
-  pipeline.py     kaynak çözme -> ön kontrol -> indirme -> ses çözme -> çeviri -> gömme, devam kaydı
+  pipeline.py     kaynak çözme -> ön kontrol -> indirme -> ses çözme -> çeviri -> bölüm ve özet -> gömme, devam kaydı, özeti yeniden deneme
+  insights.py     döküm metninden bölümler, özet ve ana noktalar
+  library.py      her video için bir JSON kaydı (özet, bölümler, satırlar)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), şarkı geçişi
   translate.py    çeviri (Ollama / Claude) ve terim koruma
   subtitles.py    srt/vtt okuma-yazma, satır bölme, mkv'ye gömme

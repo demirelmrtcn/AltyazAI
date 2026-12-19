@@ -18,6 +18,7 @@ def main() -> None:
     d.add_argument("--out", help="çıktı klasörü")
     d.add_argument("--cookies-file", help="Tarayıcıdan dışa aktarılmış cookies.txt (Netscape biçimi)")
     d.add_argument("--cookies-browser", help="YouTube bot engeli için çerezlerin okunacağı tarayıcı (chrome, edge, firefox, safari, brave)")
+    d.add_argument("--ozetsiz", action="store_true", help="bölüm ve özet çıkarma")
     sub.add_parser("canli", help="Ekrandaki videoya canlı Türkçe altyazı")
     sub.add_parser("gui", help="Arayüzü aç")
     args = p.parse_args()
@@ -32,9 +33,12 @@ def main() -> None:
             cfg = replace(cfg, out_dir=args.out)
         if args.cookies_file:
             cfg = replace(cfg, cookies_file=args.cookies_file)
+        if args.ozetsiz:
+            cfg = replace(cfg, insights=False)
         if args.cookies_browser:
             cfg = replace(cfg, cookies_browser=args.cookies_browser)
-        from .pipeline import expand, preflight, run
+        from . import library
+        from .pipeline import expand, preflight, record_id, run
         try:
             preflight(cfg)
         except RuntimeError as e:
@@ -50,6 +54,11 @@ def main() -> None:
             print(f"\n[{i}/{len(items)}] {item.title}")
             try:
                 print("Çıktı:", run(item.source, cfg))
+                rec = library.load(record_id(item.source))
+                if rec and rec.get("status") == "ok":
+                    print("\nÖzet:", rec["summary"])
+                    for c in rec["chapters"]:
+                        print(f"  {int(c['start']) // 60:02d}:{int(c['start']) % 60:02d}  {c['title']}")
                 ok += 1
             except Exception as e:  # biri patlasa da kuyruk sürer
                 print(f"Hata ({item.title}): {e}", file=sys.stderr)

@@ -29,6 +29,17 @@ def cache_dir() -> Path:
     return base / "AltyazAI" / "isler"
 
 
+def library_dir() -> Path:
+    """Video kayıtları (özet, bölümler, çeviri): kullanıcı verisi, önbellek gibi silinmez."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return base / "AltyazAI" / "kutuphane"
+
+
 @dataclass
 class Config:
     provider: str = "ollama"  # "ollama" | "anthropic"
@@ -39,6 +50,7 @@ class Config:
     cookies_browser: str = ""  # YouTube bot engeli için: "chrome" | "edge" | "firefox" | "safari" | "brave"
     cookies_file: str = ""  # tarayıcıdan dışa aktarılmış cookies.txt (Netscape biçimi); doluysa cookies_browser yerine
     whisper_model: str = "large-v3-turbo"
+    insights: bool = True  # bölümler + özet (3 dakikadan kısa videolarda ve şarkılarda yapılmaz)
     theme: str = "system"  # "light" | "dark" | "system"
     out_dir: str = str(Path.home() / ("Movies" if sys.platform == "darwin" else "Videos") / "AltyazAI")
 

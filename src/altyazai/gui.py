@@ -15,15 +15,17 @@ from PySide6.QtWidgets import (
 )
 
 from . import gui_theme as theme
+from . import library
 from .config import Config
+from .gui_summary import MEDIA_EXTS, LibraryPage, MiniTimeline, SummaryPage, Timeline, clean, retryable, video_exists
 from .gui_widgets import DropOverlay, FocusRing, ProgressBlock, QueueList, Segmented
 from .live import LiveSession
 from .overlay import Overlay
 
-MEDIA_EXTS = frozenset(
-    "mp4 mkv webm mov avi m4v ts m2ts mts flv wmv mpg mpeg 3gp ogv mp3 wav m4a aac flac ogg opus wma".split())
 MEDIA_FILTER = "Video ve ses dosyaları (" + " ".join(f"*.{e}" for e in sorted(MEDIA_EXTS)) + ");;Tüm dosyalar (*)"
-MAIN_SIZE, SETTINGS_SIZE = (720, 480), (720, 600)
+MAIN_SIZE, SETTINGS_SIZE, PAGE_SIZE = (720, 480), (720, 660), (720, 617)  # PAGE_SIZE: özet ve Videolarım
+RETRY_CLOSE_WAIT = 60  # sn: kapanırken özet denemesinin kendiliğinden bitmesi için azami bekleme
+PAGE_MAIN, PAGE_SETTINGS, PAGE_SUMMARY, PAGE_LIBRARY = range(4)
 STEP_TITLES = ("Video indiriliyor", "Yazıya dökülüyor", "Türkçeye çevriliyor", "Altyazı gömülüyor")
 
 
@@ -87,6 +89,7 @@ class Job:
     state: str = "wait"  # wait | run | done | fail
     error: str = ""
     path: str = ""
+    summary_id: str = ""  # bitince: özeti (ya da yeniden denenebilir hatası) olan kütüphane kaydının kimliği
 
 
 class JobQueue:
@@ -168,6 +171,37 @@ class ExpandWorker(QThread):
             self.failed.emit(str(e) or type(e).__name__)
 
 
+class InsightsWorker(QThread):
+    """Kayıttaki metinden bölüm ve özeti yeniden üretir (pipeline.retry_insights); ağ/model çağrısı yapar."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, rec_id: str, cfg: Config):
+        super().__init__()
+        self.rec_id, self.cfg = rec_id, cfg
+
+    def run(self):
+        try:
+            from .pipeline import retry_insights
+
+            self.done.emit(retry_insights(self.rec_id, self.cfg))
+        except Exception as e:
+            self.failed.emit((str(e) or type(e).__name__)[:300])
+
+
+def _summary_id(source: str) -> str:
+    """Biten işin kütüphane kaydı özetliyse ya da özeti yeniden denenebilirse kimliği, yoksa boş."""
+    from . import pipeline  # tembel: pipeline ağır modüller çeker
+
+    try:
+        rid = pipeline.record_id(source)
+        rec = library.load(rid)
+    except Exception:
+        return ""
+    return rid if rec and rec.get("status") in ("ok", "failed") else ""
+
+
 def _field(label: str, w: QWidget) -> QWidget:
     box = QWidget()
     lay = QVBoxLayout(box)
@@ -204,6 +238,12 @@ class MainWindow(QMainWindow):
         self.worker: DownloadWorker | None = None
         self.q = JobQueue()
         self.expander: ExpandWorker | None = None
+        self.retrier: InsightsWorker | None = None  # özet yeniden denemesi (tek seferde bir tane; altyazı kuyruğuyla yan yana çalışmaz)
+        self._retry_id = ""
+        self._retry_res: tuple | None = None
+        self._retry_err: dict[str, str] = {}  # kayıt kimliği -> son yeniden denemenin hatası (oturum boyunca)
+        self._sum_from = PAGE_MAIN
+        self._prog_rec = ""  # ilerleme bloğundaki "Özet" bağlantısının kaydı
         self._expand_q: list[str] = []  # incelenmeyi bekleyen bağlantılar (sırayla, tek seferde biri)
         self._expand_res: tuple | None = None
         self._expand_src = ""
@@ -221,6 +261,10 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._main_page())
         self.stack.addWidget(self._settings_page())
+        self.sum_page, self.lib_page = SummaryPage(), LibraryPage()
+        self.stack.addWidget(self.sum_page)
+        self.stack.addWidget(self.lib_page)
+        self._wire_pages()
         root = QWidget(objectName="root")
         root.setFocusPolicy(Qt.ClickFocus)
         QVBoxLayout(root).setContentsMargins(0, 0, 0, 0)
@@ -247,14 +291,22 @@ class MainWindow(QMainWindow):
         self.theme_btn.setIcon(theme.icon("sun" if dark else "moon", t["muted"]))
         self.theme_btn.setToolTip("Açık temaya geç" if dark else "Koyu temaya geç")
         self.gear_btn.setIcon(theme.icon("gear", t["muted"]))
-        self.back_btn.setIcon(theme.icon("chevron-left", t["muted"]))
+        for b, name in ((self.back_btn, "chevron-left"), (self.lib_btn, "library"), (self.sum_page.back_btn, "chevron-left"),
+                        (self.lib_page.back_btn, "chevron-left"), (self.sum_page.detail.prev, "chevron-left"),
+                        (self.sum_page.detail.next, "chevron-right")):
+            b.setIcon(theme.icon(name, t["muted"]))
+        theme.CUR["t"] = t
+        for cls in (Timeline, MiniTimeline):  # kendi çizen parçalar yeni renkleri okusun
+            for w in self.findChildren(cls):
+                w.update()
+        self.sum_page.lst.viewport().update()
         self.link_icon.setPixmap(theme.icon("link", t["icon_link"], 18).pixmap(18, 18))
         self.pick_btn.setIcon(theme.icon("folder", t["muted"]))
         r, g, b, a = t["shadow"]
         self.shadow.setColor(QColor(r, g, b, a))
         self.prog.set_colors(t)
         self.drop.set_colors(t)
-        for sg in (self.seg, self.provider, self.theme_seg):
+        for sg in (self.seg, self.provider, self.theme_seg, self.insights_seg):
             sg.set_shadow(not dark)
         self._link = t["link"]
         self._refresh_meta()
@@ -280,6 +332,8 @@ class MainWindow(QMainWindow):
     def _main_page(self) -> QWidget:
         w = QWidget()
         self.brand = QLabel(objectName="brandText")
+        self.lib_btn = self._icon_btn("Videolarım", lambda: self._show_page(PAGE_LIBRARY))
+        self.lib_btn.setAccessibleName("Videolarım")
         self.theme_btn = self._icon_btn("", self._toggle_theme)
         self.gear_btn = self._icon_btn("Ayarlar", lambda: self._show_page(1))
         self.head = head = QHBoxLayout()
@@ -287,6 +341,7 @@ class MainWindow(QMainWindow):
         head.setSpacing(4)
         head.addWidget(self.brand)
         head.addStretch()
+        head.addWidget(self.lib_btn)
         head.addWidget(self.theme_btn)
         head.addWidget(self.gear_btn)
 
@@ -328,10 +383,12 @@ class MainWindow(QMainWindow):
         self.meta.linkActivated.connect(lambda _: self._pick_dir())
         self.prog = ProgressBlock()
         self.prog.link_clicked.connect(lambda: open_folder(str(Path(self._last_path).parent) if self._last_path else self.cfg.out_dir))
+        self.prog.summary_clicked.connect(lambda: self._open_rec(self._prog_rec, PAGE_MAIN))
         self.busy_lbl = QLabel("Bağlantı inceleniyor…", objectName="meta", alignment=Qt.AlignCenter, textFormat=Qt.PlainText)
         self.qlist = QueueList()
         self.qlist.remove.connect(self._remove_job)
         self.qlist.retry.connect(self._retry_job)
+        self.qlist.summary.connect(lambda job: self._open_rec(job.summary_id, PAGE_MAIN))
         self._refresh_meta()
 
         col = QVBoxLayout()
@@ -396,7 +453,7 @@ class MainWindow(QMainWindow):
 
     def _fit(self):
         """Ana ekran liste/ek satırla uzayabilir: en küçük yükseklik içeriğe göre (en az MAIN_SIZE); sığmıyorsa pencere büyür."""
-        if self.stack.currentIndex():
+        if self.stack.currentIndex() != PAGE_MAIN:
             return
         w = self.width() - 112  # yan boşluklar 56+56
         hs = [(x.heightForWidth(w) if x.hasHeightForWidth() else max(x.sizeHint().height(), x.minimumHeight())) for x in self._col_widgets() if not x.isHidden()]
@@ -407,14 +464,17 @@ class MainWindow(QMainWindow):
 
     def _show_page(self, i: int):
         self.stack.setCurrentIndex(i)
-        w, h = SETTINGS_SIZE if i else MAIN_SIZE
+        w, h = {PAGE_MAIN: MAIN_SIZE, PAGE_SETTINGS: SETTINGS_SIZE}.get(i, PAGE_SIZE)
         self.setMinimumSize(w, h)
         self.resize(w, h)
-        if i == 0:
+        if i == PAGE_MAIN:
             self._sync_segment()
             self.url.setFocus()
         else:
-            self._load_settings()
+            if i == PAGE_SETTINGS:
+                self._load_settings()
+            elif i == PAGE_LIBRARY:
+                self._load_library()
             self.centralWidget().setFocus()
 
     def _settings_page(self) -> QWidget:
@@ -432,6 +492,7 @@ class MainWindow(QMainWindow):
         self.claude_model = QLineEdit()
         self.api_key = QLineEdit(echoMode=QLineEdit.Password, placeholderText="Boşsa ANTHROPIC_API_KEY kullanılır")
         self.theme_seg = Segmented(["Açık", "Koyu", "Sistem"], small=True)
+        self.insights_seg = Segmented(["Açık", "Kapalı"], small=True)
         self.whisper = QLineEdit()
         self.out_edit = QLineEdit()
         out_pick = QPushButton("Seç…", objectName="pick")
@@ -464,7 +525,7 @@ class MainWindow(QMainWindow):
 
         left = _column(QLabel("Çeviri", objectName="h2"), self.provider, _field("Ollama modeli", self.ollama_model),
                        _field("Claude modeli", self.claude_model), _field("API anahtarı", self.api_key),
-                       10, QLabel("Görünüm", objectName="h2"), self.theme_seg)
+                       _field("Bölüm ve özet çıkar", self.insights_seg), 10, QLabel("Görünüm", objectName="h2"), self.theme_seg)
         right = _column(QLabel("Ses ve kayıt", objectName="h2"), _field("Whisper modeli", self.whisper),
                         _field("Kayıt yeri", row(self.out_edit, out_pick)),
                         10, QLabel("YouTube erişimi", objectName="h2"), _field("Tarayıcı çerezleri", self.cookies),
@@ -507,6 +568,7 @@ class MainWindow(QMainWindow):
         self.claude_model.setText(c.anthropic_model)
         self.api_key.setText(c.anthropic_api_key)
         self.theme_seg.set_index({"light": 0, "dark": 1}.get(c.theme, 2))
+        self.insights_seg.set_index(0 if c.insights else 1)
         self.whisper.setText(c.whisper_model)
         self.out_edit.setText(display_path(c.out_dir))
         self.cookies.setCurrentIndex(max(self.cookies.findData(c.cookies_browser), 0))
@@ -521,6 +583,7 @@ class MainWindow(QMainWindow):
             anthropic_api_key=self.api_key.text().strip(), whisper_model=self.whisper.text().strip(),
             cookies_browser=self.cookies.currentData(), cookies_file=real_path(self.cookie_file.text().strip()),
             out_dir=real_path(self.out_edit.text().strip()), theme=("light", "dark", "system")[self.theme_seg.index()],
+            insights=self.insights_seg.index() == 0,
         )
         try:
             self.cfg.save()
@@ -580,8 +643,11 @@ class MainWindow(QMainWindow):
                 if (p := u.toLocalFile()) and Path(p).is_file() and Path(p).suffix[1:].lower() in MEDIA_EXTS]
 
     def _drop_show(self, files: list[str] | None):
-        card = QRect(self.card_dl.mapTo(self.centralWidget(), QPoint(0, 0)), self.card_dl.size())
-        top = self.head.geometry().bottom() + 1  # üst çubuk yerinde kalır
+        if self.stack.currentIndex() == PAGE_MAIN:
+            card = QRect(self.card_dl.mapTo(self.centralWidget(), QPoint(0, 0)), self.card_dl.size())
+            top = self.head.geometry().bottom() + 1  # üst çubuk yerinde kalır
+        else:  # özet / Videolarım: ana ekrandaki kartın yaklaşık yeri; bırakınca ana ekrana geçilir
+            card, top = QRect(56, 150, self.centralWidget().width() - 112, 60), 80
         if files:
             self.drop.show_files([Path(f).name for f in files], self.q.busy(), card, top)
         else:
@@ -590,7 +656,7 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, ev):
         # Geçersizde de enter kabul edilir (dragLeave garantisi için); bırakma dragMove'da reddedilir.
         # Dosya denetimi yalnız burada; dragMove sonucu kullanır.
-        if self.stack.currentIndex() or self.seg.index():
+        if self.stack.currentIndex() == PAGE_SETTINGS or self.seg.index():  # ayarlarda yarım kalan düzenleme olabilir
             return
         files = self._dropped(ev)
         self._drop_ok = bool(files)
@@ -613,6 +679,8 @@ class MainWindow(QMainWindow):
         files = self._dropped(ev) if ok else []
         if files:
             ev.acceptProposedAction()
+            if self.stack.currentIndex() != PAGE_MAIN:  # özet / Videolarım: kuyruk ana ekranda görünür
+                self._show_page(PAGE_MAIN)
             self._enqueue([(f, Path(f).name) for f in files])
 
     # ---------- bağlantı inceleme (oynatma listesi) ----------
@@ -673,7 +741,7 @@ class MainWindow(QMainWindow):
     def _pump(self):
         """Sıradaki bekleyen işi başlatır (tek seferde bir iş; ayarlar şimdi okunur)."""
         job = self.q.next_waiting()
-        if self.worker or not job or self._closing:
+        if self.worker or self.retrier or not job or self._closing:  # özet denemesi sürerken kuyruk bekler (aynı model)
             return
         job.state, self.cur = "run", job
         self._fail_msg = ""
@@ -690,6 +758,7 @@ class MainWindow(QMainWindow):
         w.finished.connect(self._worker_finished)
         self._refresh_list()
         w.start()
+        self._sync_retry()
 
     def _progress(self, stage: str, frac: float):
         if self._first is None:
@@ -706,6 +775,7 @@ class MainWindow(QMainWindow):
 
     def _job_done(self, path: str):
         self.cur.state, self.cur.path = "done", path
+        self.cur.summary_id = _summary_id(self.cur.source)
         self._last_path = path
 
     def _job_failed(self, msg: str):
@@ -718,6 +788,7 @@ class MainWindow(QMainWindow):
         if self.cur and self.cur.state == "run":  # sinyal vermeden bitti: "İşleniyor"da kalmasın
             self.cur.state, self.cur.error = "fail", "İşlem beklenmedik şekilde sona erdi."
         self._refresh_list()
+        self._sync_retry()
         if self.q.next_waiting():
             return self._pump()
         self._show_summary()
@@ -740,11 +811,113 @@ class MainWindow(QMainWindow):
         else:
             self._prog_on = True
             if total == 1:
-                self.prog.show_done(self._last_path)
+                self._prog_rec = self.q.jobs[0].summary_id
+                self.prog.show_done(self._last_path, summary=bool(self._prog_rec))
             else:
                 folder = short_path(str(Path(self._last_path).parent)) if self._last_path else short_path(self.cfg.out_dir)
                 self.prog.show_done(folder, f"{done} video hazır" + (f", {fail} başarısız" if fail else ""))
         self._sync_segment()
+
+    # ---------- özet ve videolarım ----------
+    def _wire_pages(self):
+        sp, lp = self.sum_page, self.lib_page
+        sp.back.connect(lambda: self._show_page(self._sum_from))
+        sp.open_video.connect(lambda: self._open_video(sp.rec))
+        sp.retry.connect(lambda: self._start_retry(sp.rec["id"]))
+        lp.back.connect(lambda: self._show_page(PAGE_MAIN))
+        lp.add_video.connect(lambda: self._show_page(PAGE_MAIN))
+        lp.open_summary.connect(self._open_from_library)
+        lp.open_video.connect(self._open_video)
+        lp.delete.connect(self._delete_rec)
+
+    def _open_from_library(self, r: dict):
+        """Özeti olan kayıt açılır; "Yeniden dene" / "Özet çıkar" ikinci bir tık istemeden denemeyi de başlatır."""
+        self._open_summary(r, PAGE_LIBRARY)
+        if retryable(r):
+            self._start_retry(r["id"])
+
+    def _open_rec(self, rec_id: str, frm: int):
+        self._open_summary(library.load(rec_id) if rec_id else None, frm)
+
+    def _open_summary(self, rec: dict | None, frm: int):
+        r = clean(rec) if rec else None
+        if not r:
+            return self._error("Bu videonun kaydı bulunamadı.")
+        self._sum_from = frm
+        self._load_summary(r)
+        self._show_page(PAGE_SUMMARY)
+
+    def _load_summary(self, r: dict):
+        self.sum_page.load(r, err=self._retry_err.get(r["id"], ""))
+        self._sync_retry()
+
+    def _load_library(self, confirm: str | None = None):
+        try:
+            recs = [r for x in library.list_records() if (r := clean(x))]
+        except OSError:
+            recs = []
+        self.lib_page.busy_id = self._retry_id if self.retrier else ""
+        self.lib_page.load(recs, confirm)
+
+    def _open_video(self, rec: dict | None):
+        path = rec["path"] if rec else ""
+        if not rec or not video_exists(rec):  # path dış veri: yalnız var olan video/ses dosyası açılır
+            return self._error("Video bulunamadı.")
+        try:
+            open_folder(path)  # dosyayı sistemin varsayılan oynatıcısında açar
+        except OSError as e:
+            self._error(f"Video açılamadı: {e}")
+
+    def _delete_rec(self, rec_id: str):
+        """Yalnız kayıt JSON'u silinir. Özeti hazırlanan kayıt silinmez: iş bitince kaydı yeniden yazardı."""
+        if self.retrier and self._retry_id == rec_id:
+            return
+        try:
+            library.delete(rec_id)
+        except (OSError, ValueError) as e:
+            self._error(f"Kayıt silinemedi: {e}")
+        self._retry_err.pop(rec_id, None)
+        self._load_library()
+
+    def _sync_retry(self):
+        """Özet sayfasındaki "Yeniden dene": altyazı işi ya da başka bir deneme sürerken kapalı, kendi denemesi sürerken "hazırlanıyor"."""
+        rid = (self.sum_page.rec or {}).get("id")
+        if self.retrier:
+            state, note = ("run", "") if self._retry_id == rid else ("block", "Başka bir özet hazırlanıyor.")
+        elif self.worker:
+            state, note = "block", "Altyazı kuyruğu çalışırken yeniden denenemez."
+        else:
+            state, note = "", ""
+        self.sum_page.set_retry(state, note)
+
+    def _start_retry(self, rec_id: str):
+        if self.retrier or self.worker or self._closing:
+            return
+        self._retry_id, self._retry_res = rec_id, None
+        self.retrier = w = InsightsWorker(rec_id, self.cfg)
+        w.done.connect(lambda rec: setattr(self, "_retry_res", ("ok", rec)))
+        w.failed.connect(lambda msg: setattr(self, "_retry_res", ("err", msg)))
+        w.finished.connect(self._retry_finished)
+        w.start()
+        self._sync_retry()
+
+    def _retry_finished(self):
+        """İş parçacığı bitti: sonuç sayfaya/listeye yansır, bekleyen kuyruk sürer."""
+        if self._closing:  # kapatma sorusu açık: sonuç "Hayır"da işlenir
+            return
+        self.retrier.wait()
+        kind, val = self._retry_res or ("err", "Özet hazırlanamadı.")
+        rid, self.retrier, self._retry_res = self._retry_id, None, None
+        if kind == "ok":
+            self._retry_err.pop(rid, None)
+        else:
+            self._retry_err[rid] = val
+        if self.sum_page.rec and self.sum_page.rec["id"] == rid and (r := clean(library.load(rid) or {})):
+            self._load_summary(r)
+        if self.stack.currentIndex() == PAGE_LIBRARY:
+            self._load_library(self.lib_page.confirm)
+        self._sync_retry()
+        self._pump()
 
     # ---------- canlı ----------
     def _toggle_live(self):
@@ -775,22 +948,32 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, e):
-        if self.worker or self.expander or self.q.next_waiting() or self._expand_q:
+        if self.worker or self.expander or self.retrier or self.q.next_waiting() or self._expand_q:
             self._closing = True  # soru açıkken yeni iş/inceleme başlamasın
+            only_retry = not (self.worker or self.expander or self.q.next_waiting() or self._expand_q)
             if QMessageBox.question(
                 self, "AltyazAI",
+                "Özet hazırlanıyor. Kapatırsanız durdurulur; sonra yeniden deneyebilirsiniz. Kapatılsın mı?" if only_retry else
                 "Yarım kalan iş var. Kapatırsanız durdurulur; aynı video yeniden eklenince kaldığı yerden sürer. Kapatılsın mı?",
             ) != QMessageBox.Yes:
                 self._closing = False  # soru sırasında biten iş olduysa kuyruk kaldığı yerden sürer
                 if self.expander and not self.expander.isRunning():
                     self._expand_finished()
+                if self.retrier and not self.retrier.isRunning():
+                    self._retry_finished()
                 self._pump()
                 self._expand_next()
                 return e.ignore()
         self._closing = True  # kuyruktaki geç olaylar yeni iş başlatmasın
         self._expand_q.clear()
-        for t in [t for t in (self.worker, self.expander) if t]:  # liste soru sonrası yeniden alınır
+        for t in [t for t in (self.worker, self.expander, self.retrier) if t]:  # liste soru sonrası yeniden alınır
             t.blockSignals(True)  # geç gelen sinyal yok edilmiş pencereye ulaşmasın
+            if t is self.retrier:  # ffmpeg bölüm yazıyor olabilir: terminate büyük geçici dosya bırakır; pencere gizli, olaylar işlenerek beklenir
+                self.hide()
+                end = time.monotonic() + RETRY_CLOSE_WAIT
+                while t.isRunning() and time.monotonic() < end:
+                    t.wait(50)
+                    QApplication.processEvents()
             if not t.wait(2000):
                 t.terminate()
                 t.wait(500)

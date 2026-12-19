@@ -5,6 +5,7 @@ import urllib.error
 
 import pytest
 
+from altyazai import library as L
 from altyazai import pipeline as P
 from altyazai import translate as T
 from altyazai.config import Config
@@ -16,6 +17,7 @@ quiet = lambda *a: None  # noqa: E731
 class Calls:
     def __init__(self):
         self.download = self.transcribe = self.embed = 0
+        self.chapters = None  # embed'e verilen bölümler
         self.out_seen: list[list[str]] = []  # transcribe/çeviri sırasında out_dir içeriği
         self.chunks: list[int] = []  # her _call'da çevrilen satır sayısı
         self.fail_at_chunk: int | None = None  # bu sıradaki çeviri isteğinde patla (bir kez)
@@ -26,6 +28,7 @@ def env(tmp_path, monkeypatch):
     """Gerçek kullanıcı önbelleğine/ayarına dokunmaz; ağ, Whisper, Ollama ve ffmpeg sahte."""
     cache = tmp_path / "cache"
     monkeypatch.setattr(P, "cache_dir", lambda: cache)
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")  # gerçek kütüphaneye yazılmasın
     monkeypatch.setattr(P, "preflight", lambda cfg: None)
     c = Calls()
 
@@ -49,8 +52,9 @@ def env(tmp_path, monkeypatch):
             raise RuntimeError("ağ koptu")
         return "\n".join(f"{n}: {l.split(': ', 1)[1]} tr" for n, l in enumerate(lines, 1))
 
-    def fake_embed(video, srt, out):
+    def fake_embed(video, srt, out, chapters=None):
         c.embed += 1
+        c.chapters = chapters
         assert srt.exists()
         out.write_bytes(b"mkv")
         return out
