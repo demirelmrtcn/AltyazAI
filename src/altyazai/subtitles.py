@@ -185,13 +185,37 @@ def split_all(segs: list[Segment]) -> list[Segment]:
     return fix_timing([p for s in segs for p in split_segment(s)])
 
 
+_STREAM = re.compile(r"Stream #0:\d+\S*: (Video|Audio|Subtitle|Data|Attachment): (\w+)")
+_TO_SRT = {"mov_text", "webvtt", "text"}  # mkv'ye olduğu gibi girmeyen metin altyazıları srt'ye çevrilir
+
+
+def _subtitle_codecs(video_path) -> list[str]:
+    """Kaynaktaki altyazı kanallarının codec adları (ffprobe yok; `ffmpeg -i` çıktısı okunur)."""
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(video_path)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    return [m[2] for m in _STREAM.finditer(r.stderr) if m[1] == "Subtitle"]
+
+
 def embed(video_path, srt_path, out_path) -> Path:
+    """Türkçe altyazı ilk altyazı kanalı ve tek varsayılan olur; video/ses kopyalanır, veri kanalları atlanır.
+    Kaynağın altyazıları korunur; hiçbiri gömülemezse yalnız Türkçe ile yeniden denenir."""
     out = Path(out_path)
-    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(video_path), "-i", str(srt_path),
-           "-map", "0", "-map", "1", "-c", "copy", "-c:s:0", "srt",
-           "-metadata:s:s:0", "language=tur", "-metadata:s:s:0", "title=Türkçe",
-           "-disposition:s:0", "default", str(out)]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    codecs = _subtitle_codecs(video_path)
+
+    def run(keep: list[str]) -> subprocess.CompletedProcess:
+        cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(video_path), "-i", str(srt_path),
+               "-map", "0:v?", "-map", "0:a?", "-map", "1:0"]
+        for k in range(len(keep)):
+            cmd += ["-map", f"0:s:{k}"]
+        cmd += ["-c", "copy", "-c:s:0", "srt"]
+        cmd += [a for k, c in enumerate(keep, 1) if c in _TO_SRT for a in (f"-c:s:{k}", "srt")]
+        cmd += ["-disposition:s", "0", "-disposition:s:0", "default",
+                "-metadata:s:s:0", "language=tur", "-metadata:s:s:0", "title=Türkçe", "-f", "matroska", str(out)]
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    r = run(codecs)
+    if r.returncode and codecs:
+        r = run([])
     if r.returncode:
         raise RuntimeError(f"ffmpeg altyazıyı gömemedi: {r.stderr[-500:]}")
     return out

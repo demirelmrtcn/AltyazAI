@@ -1,8 +1,10 @@
 import random
+import re
+import subprocess
 
 from altyazai import translate as T
-from altyazai.config import Config
-from altyazai.subtitles import Segment, fix_timing, merge_sentences, parse_vtt, read_srt, split_all, split_segment, write_srt
+from altyazai.config import Config, cache_dir
+from altyazai.subtitles import Segment, embed, ffmpeg_exe, fix_timing, merge_sentences, parse_vtt, read_srt, split_all, split_segment, write_srt
 
 
 def test_srt_roundtrip(tmp_path):
@@ -142,37 +144,6 @@ def test_shorten(monkeypatch):
     assert "[en fazla 45 karakter]" in seen[0] and "3:" not in seen[0]  # yalnız limit üstü satırlar gider
 
 
-def test_run_cleans_temp(tmp_path, monkeypatch):
-    from altyazai import pipeline as P
-    made = []
-
-    def fake_download(url, d, progress, cfg):
-        made.append(d)
-        v = d / "Video [id].mkv"
-        v.write_bytes(b"x")
-        return v, None
-
-    monkeypatch.setattr(P, "_download", fake_download)
-    def fake_process(v, vtt, cfg, progress):
-        r = v.with_name("Video [id].tr.mkv")
-        r.write_bytes(b"y")
-        return r
-
-    monkeypatch.setattr(P, "process", fake_process)
-    out = P.run("u", Config(out_dir=str(tmp_path)), lambda *a: None)
-    assert [p.name for p in tmp_path.iterdir()] == ["Video [id].mkv"] and out.read_bytes() == b"y" and not made[0].exists()
-
-    def boom(*a):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(P, "process", boom)
-    try:
-        P.run("u", Config(out_dir=str(tmp_path)), lambda *a: None)
-    except RuntimeError:
-        pass
-    assert [p.name for p in tmp_path.iterdir()] == ["Video [id].mkv"]
-
-
 def test_download_hook_monotonic():
     from altyazai.pipeline import _download_hook
     got = []
@@ -182,3 +153,92 @@ def test_download_hook_monotonic():
         for b in range(0, 101, 5):
             hook({"status": "downloading", "filename": name, "downloaded_bytes": b, "total_bytes": 100, "info_dict": info})
     assert got == sorted(got) and got[0] >= 0.02 and abs(got[-1] - 0.15) < 1e-9
+
+
+def test_translate_resume(monkeypatch):
+    seen = []
+    monkeypatch.setattr(T, "_call", lambda s, u, c, timeout=600: seen.append(u) or "\n".join(f"{i}: x" for i in range(1, u.count("\n") + 1)))
+    texts = [f"t{i}" for i in range(T.GROUP + 3)]
+    part = [f"eski{i}" for i in range(T.GROUP)]
+    saved = []
+    out = T.translate(texts, Config(), resume=part, checkpoint=saved.append)
+    assert out[:T.GROUP] == part and len(out) == len(texts) and len(seen) == 1 and len(saved) == 1
+
+
+def test_cache_dir(monkeypatch, tmp_path):
+    import sys
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert cache_dir() == tmp_path / "AltyazAI" / "isler"
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "c"))
+    assert cache_dir() == tmp_path / "c" / "AltyazAI" / "isler"
+
+
+# --- embed: imageio-ffmpeg'in ürettiği küçük gerçek dosyalarla ---
+
+def _ff(*args):
+    r = subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", *map(str, args)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def _subs(path):
+    """(dil, varsayılan mı, codec) listesi; ffmpeg -i çıktısından."""
+    err = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True, encoding="utf-8").stderr
+    return [(re.search(r"\((\w+)\)", l.split("Subtitle")[0]).group(1), "(default)" in l, l.split("Subtitle: ")[1].split()[0])
+            for l in err.splitlines() if "Subtitle:" in l]
+
+
+def _streams(path):
+    err = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True, encoding="utf-8").stderr
+    return re.findall(r"Stream #0:\d+\S*: (\w+):", err)
+
+
+def _media(tmp_path):
+    srt = tmp_path / "tr.srt"
+    write_srt([Segment(0, 1, "Merhaba")], srt)
+    en = tmp_path / "en.srt"
+    write_srt([Segment(0, 1, "Hello")], en)
+    base = ["-f", "lavfi", "-i", "color=c=black:s=64x64:d=1", "-f", "lavfi", "-i", "sine=d=1"]
+    plain = tmp_path / "plain.mp4"
+    _ff(*base, "-c:v", "mpeg4", "-c:a", "aac", plain)
+    movtext = tmp_path / "movtext.mp4"
+    _ff(*base, "-i", en, "-map", 0, "-map", 1, "-map", 2, "-c:v", "mpeg4", "-c:a", "aac", "-c:s", "mov_text",
+        "-metadata:s:s:0", "language=eng", movtext)
+    mkv = tmp_path / "en.mkv"
+    _ff(*base, "-i", en, "-map", 0, "-map", 1, "-map", 2, "-c:v", "mpeg4", "-c:a", "aac", "-c:s", "srt",
+        "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default", mkv)
+    return srt, plain, movtext, mkv
+
+
+def test_embed_real_files(tmp_path):
+    srt, plain, movtext, mkv = _media(tmp_path)
+    src_bytes = {p: p.read_bytes() for p in (plain, movtext, mkv)}
+
+    out = embed(plain, srt, tmp_path / "o1.mkv")  # altyazısız kaynak
+    assert _subs(out) == [("tur", True, "subrip")]
+
+    out = embed(movtext, srt, tmp_path / "o2.mkv")  # mov_text srt'ye çevrilir, Türkçe ilk ve tek varsayılan
+    assert _subs(out) == [("tur", True, "subrip"), ("eng", False, "subrip")]
+
+    out = embed(mkv, srt, tmp_path / "o3.mkv")  # kaynağın varsayılan İngilizcesi varsayılan kalmaz
+    assert _subs(out) == [("tur", True, "subrip"), ("eng", False, "subrip")]
+    assert _streams(out).count("Video") == 1 and _streams(out).count("Audio") == 1
+    assert all(p.read_bytes() == b for p, b in src_bytes.items())  # kaynaklara dokunulmadı
+
+
+def test_embed_no_reencode_and_no_data(tmp_path):
+    srt, plain, *_ = _media(tmp_path)
+    tc = tmp_path / "tc.mp4"
+    _ff("-i", plain, "-c", "copy", "-timecode", "01:00:00:00", tc)  # tmcd veri kanalı
+    assert "Data" in _streams(tc)
+    out = embed(tc, srt, tmp_path / "o.mkv")
+    assert "Data" not in _streams(out) and _subs(out)[0][:2] == ("tur", True)
+
+
+def test_embed_unembeddable_falls_back(tmp_path, monkeypatch):
+    from altyazai import subtitles as S
+    srt, plain, movtext, _ = _media(tmp_path)
+    monkeypatch.setattr(S, "_subtitle_codecs", lambda p: ["bogus_codec"])  # yanlış codec bildirimi -> ilk deneme patlar
+    out = embed(movtext, srt, tmp_path / "o.mkv")
+    assert _subs(out) == [("tur", True, "subrip")]  # kaynak altyazısı bırakıldı, iş çökmedi

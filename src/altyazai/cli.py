@@ -1,4 +1,4 @@
-"""Komut satırı: altyazai [indir URL | canli | gui]"""
+"""Komut satırı: altyazai [indir KAYNAK... | canli | gui]"""
 import argparse
 import sys
 from dataclasses import replace
@@ -11,8 +11,8 @@ def main() -> None:
         stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="altyazai", description="İngilizce videolara Türkçe altyazı.")
     sub = p.add_subparsers(dest="cmd")
-    d = sub.add_parser("indir", help="Linkteki videoyu Türkçe altyazılı indir")
-    d.add_argument("url")
+    d = sub.add_parser("indir", help="Link, oynatma listesi ya da yerel dosyaya Türkçe altyazı ekle")
+    d.add_argument("sources", nargs="+", metavar="KAYNAK", help="video/liste/kanal bağlantısı ya da yerel video dosyası")
     d.add_argument("--provider", choices=["ollama", "anthropic"])
     d.add_argument("--model", help="çeviri modeli")
     d.add_argument("--out", help="çıktı klasörü")
@@ -34,8 +34,28 @@ def main() -> None:
             cfg = replace(cfg, cookies_file=args.cookies_file)
         if args.cookies_browser:
             cfg = replace(cfg, cookies_browser=args.cookies_browser)
-        from .pipeline import run
-        print("Çıktı:", run(args.url, cfg))
+        from .pipeline import expand, preflight, run
+        try:
+            preflight(cfg)
+        except RuntimeError as e:
+            sys.exit(f"Hata: {e}")
+        items, ok, fail = [], 0, 0
+        for src in args.sources:
+            try:
+                items += expand(src, cfg)
+            except RuntimeError as e:
+                print(f"Hata ({src}): {e}", file=sys.stderr)
+                fail += 1
+        for i, item in enumerate(items, 1):
+            print(f"\n[{i}/{len(items)}] {item.title}")
+            try:
+                print("Çıktı:", run(item.source, cfg))
+                ok += 1
+            except Exception as e:  # biri patlasa da kuyruk sürer
+                print(f"Hata ({item.title}): {e}", file=sys.stderr)
+                fail += 1
+        print(f"\nBitti: {ok} başarılı, {fail} başarısız")
+        sys.exit(1 if fail else 0)
     elif args.cmd == "canli":
         from .live import run_live
         run_live(cfg)
