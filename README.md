@@ -13,7 +13,7 @@ Drop in a file or paste a link and get the same video back with a Turkish subtit
 
 <a href="https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-293%20MB-0d9488?style=for-the-badge" alt="Download for Windows"></a> <a href="https://github.com/demirelmrtcn/AltyazAI/releases/latest"><img src="https://img.shields.io/github/v/release/demirelmrtcn/AltyazAI?style=for-the-badge&color=15181c&label=release" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-15181c?style=for-the-badge" alt="MIT"></a>
 
-<a href="docs/video/altyazai-en.mp4"><img src="docs/images/demo-en.webp" alt="A lecture video is dropped on AltyazAI and comes back with Turkish subtitles" width="860"></a>
+<a href="https://cdn.jsdelivr.net/gh/demirelmrtcn/AltyazAI@v0.2.2/docs/video/altyazai-en.mp4"><img src="docs/images/demo-en.webp" alt="A lecture video is dropped on AltyazAI and comes back with Turkish subtitles" width="860"></a>
 
 <sub>▶ Click the preview to open the video with sound</sub>
 
