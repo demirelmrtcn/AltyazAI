@@ -100,6 +100,7 @@ Live mode has not been tested on macOS yet.
 </table>
 
 - **One clean file.** You get a single `.mkv` whose Turkish track can be switched on and off. Video and audio are not re-encoded. The chapters are written into the same file, and the summary stays in the app's own library: nothing else is placed next to your video.
+- **Ask the video.** Type a question under the summary. You get a short Turkish answer with the minutes it is based on; click a minute to open that chapter.
 - **Resumes.** If a job is interrupted, run the same source again and it continues from the last finished step.
 - **Songs.** When no speech is found, the app searches again for lyrics.
 
@@ -113,6 +114,7 @@ The app's interface is in Turkish. The main labels are:
 | Bitti | Done | Kaldır | Remove |
 | Özet | Summary | Videolarım | My videos |
 | Yeniden dene | Retry | Kaydı sil | Delete the record |
+| Sor | Ask | Sorular | Questions asked so far |
 
 ## How it works
 
@@ -125,7 +127,7 @@ flowchart LR
   I --> D[".mkv with a Turkish track<br/>and chapters"]
 ```
 
-With Ollama, both transcription and translation run on your machine. The Claude API is optional; if you choose it, the subtitle text, and the text used for the chapters and the summary, is sent to Anthropic.
+With Ollama, both transcription and translation run on your machine. The Claude API is optional; if you choose it, the subtitle text, and the text used for the chapters, the summary and your questions, is sent to Anthropic.
 
 ## Guides
 
@@ -161,6 +163,7 @@ If any source fails, the others still run and the exit code is 1.
 - **What is skipped.** Videos shorter than 3 minutes and songs get no chapters or summary.
 - **If the summary fails.** The video is still delivered with its subtitles. Open "Videolarım" and press "Yeniden dene" to try the summary again.
 - **Turning it off.** Set "Bölüm ve özet çıkar" to "Kapalı" in the settings, or add `--ozetsiz` on the command line. A video skipped this way gets an "Özet çıkar" button in "Videolarım".
+- **Asking questions.** Each question is answered on its own; the model does not see earlier ones. Your questions and answers stay listed per video until you close the app. You can't ask while the subtitle queue, a summary or live mode is running. For videos longer than about 40 minutes, Ollama needs `ollama pull embeddinggemma` once; the Claude API does not.
 - **Where the records are.** Each video has a small JSON record (summary, chapters, translated lines). "Kaydı sil" deletes only that record, never the video.
 
 | System | Library folder |
@@ -269,7 +272,7 @@ Some players in exclusive full screen hide other windows. Use windowed or border
 ## Limits
 
 - Translation quality depends on the model. Small local models make mistakes now and then.
-- Summaries and chapter titles are written by a small local model and can contain mistakes. Check anything important against the video.
+- Summaries, chapter titles and answers are written by a small local model and can contain mistakes. Check anything important against the video.
 - Lyrics can be misheard under loud music.
 - Live mode is untested on macOS.
 
@@ -281,13 +284,14 @@ Some players in exclusive full screen hide other windows. Use windowed or border
 ```
 src/altyazai/
   cli.py          command line entry point
-  gui.py          PySide6 main window (home, settings, queue, drag and drop, summary retry)
+  gui.py          PySide6 main window (home, settings, queue, drag and drop, summary retry, questions)
   gui_summary.py  summary and "Videolarım" screens (chapter timeline, list, records)
   gui_theme.py    light/dark colours, icons, fonts
   gui_widgets.py  segmented switch, progress bar, queue list, drop screen
   config.py       user settings (JSON), job folder location
   pipeline.py     resolve source -> preflight -> download -> transcribe -> translate -> chapters and summary -> embed, resume, summary retry
   insights.py     chapters, summary and key points from the transcript
+  ask.py          questions about a video: answer from the transcript and the sentences it is based on
   library.py      one JSON record per video (summary, chapters, lines)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), song pass
   translate.py    translation (Ollama / Claude) and term protection

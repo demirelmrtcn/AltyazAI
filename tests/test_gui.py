@@ -883,9 +883,49 @@ def test_edge_sizes_render(env):
         w._open_summary(rec, gui.PAGE_MAIN)
         w.sum_page.pick(n - 1)
         settle()
-        assert w.sum_page.width() <= w.width() and w.width() == 720
+        assert w.sum_page.width() <= w.width() and w.width() >= 720  # özet 960'a kadar açılır (ekrana göre kısılır)
         assert gui_summary.fmt(dur) == ("3:00:00" if dur >= 3600 else "10:00")
     assert gui_summary.slices([1] * 300, 600, 2, 14)[-1][0] >= 0  # çok bölüm: taşma/çökme yok
+
+
+def _row_h(lst, i):
+    return lst.sizeHintForRow(i)
+
+
+def test_chapter_rows_wrap_and_selection_does_not_jump(env):
+    w = env.win
+    rec = mkrec(n=3)
+    rec["chapters"][1]["title"] = "Çok uzun bir bölüm başlığı " * 3
+    rec["chapters"][2]["title"] = "Çok uzun bir bölüm başlığı " * 30
+    w._open_summary(rec, gui.PAGE_MAIN)
+    settle()
+    lst = w.sum_page.lst
+    assert _row_h(lst, 1) == 40 and _row_h(lst, 2) == 58 and _row_h(lst, 3) == 58  # kısa 1, uzun 2 satır
+    before = [_row_h(lst, i) for i in range(4)]
+    for i in range(3):
+        w.sum_page.pick(i)
+        settle()
+        assert [_row_h(lst, k) for k in range(4)] == before  # seçim yüksekliği değiştirmez
+    d = lst.itemDelegate()
+    assert d._lines(rec["chapters"][2]["title"], 200)[1] and not d._lines("Kısa", 200)[1]  # yalnız sığmayan "…"
+
+
+def test_chapter_list_grows_with_window_and_summary_fits_screen(env):
+    w = env.win
+    w._open_summary(mkrec(n=3), gui.PAGE_MAIN)
+    settle()
+    lst, scr = w.sum_page.lst, w.screen().availableGeometry()
+    assert gui_summary.SIDE <= lst.width() <= 420 and w.width() <= scr.width() and w.height() <= max(scr.height(), 617)
+    w.resize(1100, 800)
+    settle()
+    assert lst.width() == 1100 * 38 // 100
+    w.resize(1600, 900)
+    settle()
+    assert lst.width() == 420
+    w._show_page(gui.PAGE_MAIN)
+    assert (w.width(), w.height()) == gui.MAIN_SIZE  # diğer sayfalar değişmez
+    w._show_page(gui.PAGE_LIBRARY)
+    assert (w.width(), w.height()) == gui.PAGE_SIZE
 
 
 def test_missing_video_disables_open(env, monkeypatch):
@@ -956,7 +996,7 @@ def test_page_changes_keep_size_stable(env):
     w._show_page(gui.PAGE_LIBRARY)
     s1 = w.size()
     w._open_summary(mkrec(), gui.PAGE_LIBRARY)
-    assert w.size() == s1
+    assert w.width() >= s1.width() and w.height() >= s1.height()  # özet daha ferah açılır (SUMMARY_SIZE), küçülmez
     w.sum_page.back.emit()
     assert w.size() == s1 and w.stack.currentIndex() == gui.PAGE_LIBRARY
 
@@ -1044,3 +1084,338 @@ def test_skipped_with_setting_off_offers_summary_button(env, retry):
     for rid in ("r2", "r3"):
         w._open_rec(rid, gui.PAGE_LIBRARY)
         assert not p.retry_btn.isVisibleTo(p)
+
+
+# ---------------------------------------------------------------- soru kutusu (v0.3.1)
+import sys  # noqa: E402
+import types  # noqa: E402
+
+
+class Ask:
+    """ask.answer yerine: kapı açılana kadar bekler."""
+
+    def __init__(self):
+        self.gate, self.err, self.calls, self.res = threading.Event(), None, [], None
+
+    def __call__(self, rec, question, cfg):
+        self.calls.append((rec["id"], question))
+        assert self.gate.wait(5)
+        if self.err:
+            raise RuntimeError(self.err)
+        return self.res or {"found": True, "text": "Yanıt <b>metni</b>.", "sources": [
+            {"t": 105.0, "text": "Birinci cümle."}, {"t": 999.0, "text": "Bölümsüz cümle."}]}
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    a = Ask()
+    mod = types.ModuleType("altyazai.ask")
+    mod.answer = a
+    monkeypatch.setitem(sys.modules, "altyazai.ask", mod)
+    yield a
+    a.gate.set()
+
+
+def _open(w, rec):
+    library.save(rec)
+    w._open_summary(rec, gui.PAGE_MAIN)
+
+
+def _ask(w, q="Ne anlatıyor?"):
+    w.sum_page.edit.setText(q)
+    w.sum_page.ask_btn.click()
+
+
+def test_ask_box_only_in_summary_view_and_validates_input(env):
+    w = env.win
+    w._open_summary(mkrec(n=0), gui.PAGE_MAIN)  # bölümsüz ama özetli
+    p = w.sum_page
+    assert p.edit.isVisible() and p.edit.maxLength() == 500 and p.edit.placeholderText() == "Bu videoya soru sor"
+    assert not p.ask_btn.isEnabled() and not p.ans_btn.isVisible()
+    p.edit.setText("   ")
+    assert not p.ask_btn.isEnabled()
+    p.edit.setText("soru")
+    assert p.ask_btn.isEnabled()
+    w._open_summary(mkrec("r2", status="failed"), gui.PAGE_MAIN)
+    assert p.views.currentIndex() == 1 and not p.edit.isVisible()
+
+
+def test_ask_box_works_in_narrow_mode(env, ask, monkeypatch):
+    w = env.win
+    monkeypatch.setattr(gui_summary.SummaryPage, "NARROW", 5000)
+    _open(w, mkrec(n=3))
+    settle()
+    p = w.sum_page
+    assert not p.lst.isVisible() and p.detail.stepper.isVisible() and p.edit.isVisible()
+    ask.gate.set()
+    p.edit.setText("soru")
+    QTest.keyClick(p.edit, Qt.Key_Return)  # Enter de sorar
+    wait_until(lambda: w.asker is None and p.ans and p.ans["state"] == "ok")
+    assert p.detail.step_lbl.text() == "Yanıt" and ask.calls == [("r1", "soru")]
+
+
+def test_answer_waits_then_shows_text_escaped_with_sources(env, ask):
+    w = env.win
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    _ask(w)
+    wait_until(lambda: ask.calls)
+    texts = lambda: [lb.text() for lb in p.detail.findChildren(gui_summary.QLabel)]  # noqa: E731
+    assert any(t.startswith("Yanıt hazırlanıyor…") for t in texts()) and "SORULAR VE YANITLAR" in texts() and "Ne anlatıyor?" in texts()
+    assert not p.ask_btn.isEnabled() and p.edit.text() == ""  # gönderilince kutu boşalır
+    assert p.lst.currentRow() == -1 and not p.lst.selectedItems() and p.tl.sel is None  # bölüm ya da Genel özet seçili görünmez
+    ask.gate.set()
+    wait_until(lambda: w.asker is None)
+    settle()
+    body = p.detail.body
+    ans = [lb for lb in body.findChildren(gui_summary.QLabel) if "Yanıt" in lb.text() and "metni" in lb.text()][0]
+    assert ans.textFormat() == Qt.RichText and "&lt;b&gt;metni&lt;/b&gt;" in ans.text()  # HTML yorumlanmaz
+    assert "Dayandığı yerler" in texts() and "Birinci cümle." in texts() and p.edit.text() == ""
+    assert [b.text() for b in body.findChildren(QPushButton)] == ["1:45"]  # 999 sn hiçbir bölümde değil: düz metin
+    assert "0:00" not in texts() and "16:39" in texts()
+
+
+def test_source_click_opens_chapter_and_back_to_answer(env, ask):
+    w = env.win
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    _ask(w)
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    settle()
+    p.detail.body.findChildren(QPushButton)[0].click()  # 105 sn -> Bölüm 2
+    assert p.sel == 1 and not p.showing and p.lst.currentRow() == 2 and p.ans_btn.isVisible()
+    assert p.detail.step_lbl.text() == "Bölüm 2 / 3"
+    p.ans_btn.click()
+    assert p.showing and not p.ans_btn.isVisible() and p.lst.currentRow() == -1 and p.sel is None
+    assert p.detail.step_lbl.text() == "Yanıt"
+
+
+def test_source_button_is_keyboard_reachable(env, ask):
+    w = env.win
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    _ask(w)
+    p = w.sum_page
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    settle()
+    b = p.detail.body.findChildren(QPushButton)[0]
+    assert b.focusPolicy() & Qt.TabFocus and "Bölüm 2" in b.accessibleName()
+    QTest.keyClick(b, Qt.Key_Space)
+    assert p.sel == 1
+
+
+def test_list_click_always_opens_even_when_row_is_current(env, ask):
+    w = env.win
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    settle()
+    _ask(w)
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    lst = p.lst
+
+    def click(row):
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, lst.visualItemRect(lst.item(row)).center())
+    click(0)  # Genel özet
+    assert not p.showing and p.sel is None and p.lst.currentRow() == 0 and "GENEL ÖZET" in [lb.text() for lb in p.detail.findChildren(gui_summary.QLabel)]
+    p.ans_btn.click()
+    click(2)
+    assert p.sel == 1 and not p.showing
+    p.pick(1)
+    p.detail.show_overview(p.rec)  # içerik başka: aynı satıra tıklamak yine açmalı
+    click(2)
+    assert p.detail.step_lbl.text() == "Bölüm 2 / 3"
+
+
+def test_esc_leaves_box_first_then_overview_then_back(env, ask):
+    w = env.win
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    p.edit.setFocus()
+    QTest.keyClick(p.edit, Qt.Key_Escape)  # kutudayken sayfadan atmaz
+    assert w.stack.currentIndex() == gui.PAGE_SUMMARY and not p.edit.hasFocus()
+    _ask(w)
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    p.tl.setFocus()
+    QTest.keyClick(p.tl, Qt.Key_Escape)  # yanıt görünümü -> genel özet
+    assert not p.showing and p.sel is None and w.stack.currentIndex() == gui.PAGE_SUMMARY
+    QTest.keyClick(p.tl, Qt.Key_Escape)
+    assert w.stack.currentIndex() == gui.PAGE_MAIN
+
+
+def test_navigation_while_waiting_then_back_to_answer(env, ask):
+    w = env.win
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    _ask(w)
+    wait_until(lambda: ask.calls)
+    p.pick(2)  # beklerken gezinti
+    assert p.ans_btn.isVisible()
+    ask.gate.set()
+    wait_until(lambda: w.asker is None)
+    assert p.ans["state"] == "ok" and p.sel == 2 and not p.showing  # ekrandaki bölümün üstüne yanıt basılmaz
+    p.ans_btn.click()
+    assert p.showing and p.detail.step_lbl.text() == "Yanıt"
+
+
+def test_error_is_readable_and_question_returns_to_box(env, ask):
+    w = env.win
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    ask.err = "Ollama kapalı"
+    ask.gate.set()
+    _ask(w, "tekrar?")
+    wait_until(lambda: w.asker is None)
+    assert p.ans["state"] == "err" and p.edit.text() == "tekrar?" and p.ask_btn.isEnabled()
+    assert any("Ollama kapalı" in lb.text() for lb in p.detail.findChildren(gui_summary.QLabel))
+    ask.err = None
+    p.ask_btn.click()
+    wait_until(lambda: w.asker is None and p.ans["state"] == "ok")
+
+
+def test_not_found_is_normal_text(env, ask):
+    w = env.win
+    ask.res = {"found": False, "text": "Bu bilgi videoda geçmiyor.", "sources": []}
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    _ask(w)
+    p = w.sum_page
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    labels = [lb for lb in p.detail.findChildren(gui_summary.QLabel) if "geçmiyor" in lb.text()]
+    assert labels and labels[0].objectName() == "ptText" and not [b for b in p.detail.findChildren(QPushButton) if b.objectName() == "rowBtn"]
+    assert "Dayandığı yerler" not in [lb.text() for lb in p.detail.findChildren(gui_summary.QLabel)]
+
+
+def test_answer_for_other_record_goes_to_its_own_history(env, ask):
+    w = env.win
+    library.save(mkrec("r1"))
+    library.save(mkrec("r2", title="Öteki"))
+    w._open_rec("r1", gui.PAGE_MAIN)
+    p = w.sum_page
+    _ask(w)
+    wait_until(lambda: ask.calls)
+    w._open_rec("r2", gui.PAGE_MAIN)  # soru sürerken başka kayıt
+    assert p.ans is None and p.edit.text() == "" and not p.ask_btn.isEnabled() and "Başka bir soru" in p.ask_note.text()
+    ask.gate.set()
+    wait_until(lambda: w.asker is None)
+    assert p.ans is None and p.rec["id"] == "r2" and not p.ask_note.isVisible() and not p.ans_btn.isVisible()
+    w._open_rec("r1", gui.PAGE_MAIN)  # geri dönünce yanıt kendi videosunda
+    assert p.ans["state"] == "ok" and not p.showing and p.ans_btn.text() == "Sorular (1)" and p.ans_btn.isVisible()
+
+
+def test_history_lists_all_questions_until_record_is_deleted(env, ask):
+    w = env.win
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    ask.gate.set()
+    shown = lambda: [x.text() for i in range(p.detail.v.count()) if (x := p.detail.v.itemAt(i).widget()) and x.objectName() == "askQ"]  # noqa: E731
+    for k in range(6):
+        ask.err = "kopuk" if k == 2 else None  # 3. soru hata verir; sonraki soru onun yerine geçer
+        _ask(w, f"Soru {k}")
+        wait_until(lambda: w.asker is None)
+    settle()
+    assert [a["q"] for a in p.hist["r1"]] == ["Soru 0", "Soru 1", "Soru 3", "Soru 4", "Soru 5"]
+    assert shown() == ["Soru 0", "Soru 1", "Soru 3", "Soru 4", "Soru 5"]
+    bar = p.detail.scroll.verticalScrollBar()
+    wait_until(lambda: not p.detail._pin)
+    assert bar.maximum() > 0 and bar.value() == min(p.detail._last.y(), bar.maximum())  # en yeni soru görünür
+    bar.setValue(0)
+    settle()
+    assert bar.value() == 0  # kullanıcı yukarı kaydırınca geri çekilmez
+    p.pick(1)
+    assert p.ans_btn.text() == "Sorular (5)"
+    w._delete_rec("r1")
+    assert "r1" not in p.hist
+
+
+def test_same_record_reload_keeps_answer_and_box(env, ask):
+    w = env.win
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    p = w.sum_page
+    _ask(w, "kalsın")
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    p.edit.setText("yeni taslak")
+    w._load_summary(gui_summary.clean(mkrec(n=3)))
+    assert p.ans and p.showing and p.edit.text() == "yeni taslak"
+    w._load_summary(gui_summary.clean(mkrec("r9", n=3)))
+    assert p.ans is None and not p.showing and p.edit.text() == ""
+
+
+def test_ask_blocked_while_queue_or_retry_or_live_and_reopens(env, ask, retry):
+    w = env.win
+    library.save(mkrec("r1"))
+    env.fake.gate = threading.Event()
+    w._enqueue([("a", "A")])
+    wait_until(lambda: w.worker is not None)
+    w._open_rec("r1", gui.PAGE_MAIN)
+    p = w.sum_page
+    p.edit.setText("soru")
+    assert not p.ask_btn.isEnabled() and "Altyazı kuyruğu çalışırken soru sorulamaz." == p.ask_note.text()
+    w._start_ask("soru")
+    assert w.asker is None
+    env.fake.gate.set()
+    wait_until(idle(w))
+    assert p.ask_btn.isEnabled() and not p.ask_note.isVisible()  # iş bitince kendiliğinden açılır
+    w.session = object()  # canlı mod
+    w._sync_ask()
+    assert not p.ask_btn.isEnabled() and "Canlı" in p.ask_note.text()
+    w.session = None
+    w._sync_ask()
+    library.save(mkrec("r2", status="failed"))
+    w._start_retry("r2")
+    wait_until(lambda: retry.calls)
+    w._sync_ask()
+    assert not p.ask_btn.isEnabled() and "Özet hazırlanırken" in p.ask_note.text()
+    retry.gate.set()
+    wait_until(lambda: w.retrier is None)
+    assert p.ask_btn.isEnabled()
+
+
+def test_queue_and_retry_wait_while_asking_and_live_refuses(env, ask, retry):
+    w = env.win
+    library.save(mkrec("r1", status="ok"))
+    w._open_rec("r1", gui.PAGE_MAIN)
+    _ask(w)
+    wait_until(lambda: ask.calls)
+    w._enqueue([("a", "A")])
+    w._start_retry("r1")
+    w._toggle_live()
+    settle()
+    assert w.worker is None and w.retrier is None and w.session is None and states(w)[-1] == "wait"
+    assert "Soru yanıtlanırken" in w.live_status.text()
+    ask.gate.set()
+    wait_until(lambda: w.asker is None and idle(w)())
+    assert states(w)[-1] == "done"
+
+
+def test_close_while_only_asking_does_not_prompt(env, ask, monkeypatch):
+    w = env.win
+    _open(w, mkrec(n=3))
+    _ask(w)
+    wait_until(lambda: ask.calls)
+    monkeypatch.setattr(gui.AskWorker, "terminate", lambda self: ask.gate.set())
+    assert w.close() and not env.dialogs.questions and w.asker.isFinished()
+
+
+def test_ask_finishing_under_close_question_does_not_stick(env, ask, monkeypatch):
+    w = env.win
+    _open(w, mkrec(n=3))
+    _ask(w)
+    wait_until(lambda: ask.calls)
+    w._enqueue([("b", "B")])  # kuyruk soru bitene kadar bekler: kapatınca soru çıkar
+    settle()
+    assert states(w) == ["wait"]
+
+    def question(*a, **k):  # soru açıkken soru biter, olaylar işlenir
+        ask.gate.set()
+        wait_until(lambda: w.asker.isFinished())
+        settle()
+        return QMessageBox.No
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    assert not w.close()  # "Hayır": biten soru işlendi, durum takılı kalmadı, kuyruk sürdü
+    wait_until(idle(w))
+    assert w.asker is None and w.sum_page.ans["state"] == "ok" and states(w) == ["done"]

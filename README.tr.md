@@ -100,6 +100,7 @@ Canlı mod macOS'ta henüz denenmedi.
 </table>
 
 - **Tek temiz dosya.** Türkçe altyazısı açılıp kapatılabilen tek bir `.mkv` alırsın. Video ve ses yeniden kodlanmaz. Bölümler aynı dosyanın içine yazılır, özet uygulamanın kendi kütüphanesinde durur: videonun yanına başka dosya konmaz.
+- **Videoya soru sor.** Özetin altındaki kutuya sorunu yaz. Dayandığı dakikalarla birlikte kısa bir Türkçe yanıt alırsın; dakikaya tıklayınca o bölüm açılır.
 - **Kaldığı yerden sürer.** İş yarıda kesilirse aynı kaynağı yeniden çalıştır; biten son adımdan devam eder.
 - **Şarkılar.** Konuşma bulunamazsa uygulama şarkı sözlerini ayrıca arar.
 
@@ -114,7 +115,7 @@ flowchart LR
   I --> D["Türkçe altyazılı ve<br/>bölümlü .mkv"]
 ```
 
-Ollama ile hem ses çözme hem çeviri kendi bilgisayarında yapılır. Claude API isteğe bağlıdır; onu seçersen altyazı metni ile bölüm ve özet için kullanılan metin Anthropic'e gönderilir.
+Ollama ile hem ses çözme hem çeviri kendi bilgisayarında yapılır. Claude API isteğe bağlıdır; onu seçersen altyazı metni ile bölüm, özet ve sorular için kullanılan metin Anthropic'e gönderilir.
 
 ## Rehberler
 
@@ -148,6 +149,7 @@ Bir kaynak hata verirse diğerleri yine işlenir ve çıkış kodu 1 olur.
 - **Atlananlar.** 3 dakikadan kısa videolara ve şarkılara bölüm ya da özet çıkarılmaz.
 - **Özet başarısız olursa.** Video altyazısıyla yine teslim edilir. "Videolarım"ı aç ve özeti yeniden denemek için "Yeniden dene"ye bas.
 - **Kapatmak.** Ayarlar'da "Bölüm ve özet çıkar"ı "Kapalı" yap ya da komut satırında `--ozetsiz` ekle. Böyle atlanan videoda "Videolarım"da "Özet çıkar" düğmesi çıkar.
+- **Soru sormak.** Her soru ayrı yanıtlanır, model önceki soruları görmez. Soruların ve yanıtların, programı kapatana kadar her videoda listelenir. Altyazı kuyruğu, özet ya da canlı mod çalışırken soru sorulamaz. Yaklaşık 40 dakikadan uzun videolarda Ollama için bir kez `ollama pull embeddinggemma` çalıştır; Claude API'de gerekmez.
 - **Kayıtlar nerede.** Her video için küçük bir JSON kaydı tutulur (özet, bölümler, çevrilen satırlar). "Kaydı sil" yalnız o kaydı siler, videoyu hiç silmez.
 
 | Sistem | Kütüphane klasörü |
@@ -256,7 +258,7 @@ Bazı oynatıcılar tam ekranda diğer pencereleri gizler. Pencereli ya da kenar
 ## Sınırlar
 
 - Çeviri kalitesi modele bağlıdır. Küçük yerel modeller ara sıra hata yapar.
-- Özetleri ve bölüm başlıklarını küçük bir yerel model yazar; hata içerebilir. Önemli bir bilgiyi videodan kontrol et.
+- Özetleri, bölüm başlıklarını ve soru yanıtlarını küçük bir yerel model yazar; hata içerebilir. Önemli bir bilgiyi videodan kontrol et.
 - Şarkı sözleri yoğun müzik altında yanlış duyulabilir.
 - Canlı mod macOS'ta denenmedi.
 
@@ -268,13 +270,14 @@ Bazı oynatıcılar tam ekranda diğer pencereleri gizler. Pencereli ya da kenar
 ```
 src/altyazai/
   cli.py          komut satırı girişi
-  gui.py          PySide6 ana pencere (ana ekran, ayarlar, kuyruk, sürükle-bırak, özeti yeniden deneme)
+  gui.py          PySide6 ana pencere (ana ekran, ayarlar, kuyruk, sürükle-bırak, özeti yeniden deneme, soru)
   gui_summary.py  özet ve "Videolarım" ekranları (bölüm zaman çizgisi, liste, kayıtlar)
   gui_theme.py    açık/koyu tema renkleri, simgeler, yazı tipleri
   gui_widgets.py  sekme düğmesi, ilerleme çubuğu, kuyruk listesi, bırakma ekranı
   config.py       kullanıcı ayarları (JSON), çalışma klasörünün yeri
   pipeline.py     kaynak çözme -> ön kontrol -> indirme -> ses çözme -> çeviri -> bölüm ve özet -> gömme, devam kaydı, özeti yeniden deneme
   insights.py     döküm metninden bölümler, özet ve ana noktalar
+  ask.py          videoya soru: dökümden yanıt ve dayandığı cümleler
   library.py      her video için bir JSON kaydı (özet, bölümler, satırlar)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), şarkı geçişi
   translate.py    çeviri (Ollama / Claude) ve terim koruma

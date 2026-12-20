@@ -6,18 +6,18 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
-    QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
+    QStyle, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget,
 )
 
 from . import gui_theme as theme
 from .gui_widgets import ElidedLabel, tip
 
 MONTHS = "Oca Şub Mar Nis May Haz Tem Ağu Eyl Eki Kas Ara".split()
-SIDE = 264  # sol bölme genişliği
+SIDE = 264  # sol bölme en az genişliği (sayfanın ~%38'i, en çok 420)
 STATUSES = ("ok", "failed", "skipped")
 MEDIA_EXTS = frozenset(
     "mp4 mkv webm mov avi m4v ts m2ts mts flv wmv mpg mpeg 3gp ogv mp3 wav m4a aac flac ogg opus wma".split())
@@ -132,6 +132,14 @@ def slices(durs: list[float], width: float, gap: float, minw: float) -> list[tup
     return out
 
 
+def chapter_at(chs: list[dict], t: float) -> int | None:
+    """t anını içeren bölümün sırası (son bölümün bitişi de içinde); yoksa None."""
+    for i, c in enumerate(chs):
+        if c["start"] <= t < c["end"] or (i == len(chs) - 1 and c["start"] < c["end"] == t):
+            return i
+    return None
+
+
 def alpha(c: str, a: float) -> QColor:
     q = QColor(c)
     q.setAlphaF(a)
@@ -170,7 +178,7 @@ class Timeline(QWidget):
     Tıkla ya da Sol/Sağ/Home/End ile seç; seçili dilime tekrar tıklamak ya da Esc genel özete döner."""
 
     picked = Signal(object)  # int | None
-    BAR, PAD, GAP, MINW = 22, 4, 2, 14
+    BAR, PAD, GAP, MINW = 22, 4, 3, 14
 
     def __init__(self):
         super().__init__()
@@ -278,9 +286,41 @@ class ChapterDelegate(QStyledItemDelegate):
     def __init__(self, view, tw: int):
         super().__init__(view)
         self.view, self.tw = view, tw
+        self.font = QFont("Inter")
+        self.font.setPixelSize(13)
+        self.font.setWeight(QFont.Medium)
+
+    def _lines(self, title: str, w: int) -> tuple[list[str], bool]:
+        """Başlığı en çok iki satıra sarar; sığmazsa ikinci satır "…" ile biter. Seçimde yazı Medium olduğundan hep Medium ile ölçülür: seçince satır zıplamaz."""
+        lay, opt = QTextLayout(title, self.font), QTextOption()
+        opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        lay.setTextOption(opt)
+        spans = []
+        lay.beginLayout()
+        while (ln := lay.createLine()).isValid():
+            ln.setLineWidth(w)
+            spans.append((ln.textStart(), ln.textLength()))
+        lay.endLayout()
+        out = [title[a:a + n].strip() for a, n in spans[:2]]
+        if len(spans) > 2:
+            out[1] = QFontMetrics(self.font).elidedText(title[spans[1][0]:].strip(), Qt.ElideRight, w)
+        return out or [""], len(spans) > 2
+
+    def _text_w(self, width: int, time: str) -> int:
+        return width - 2 - 12 - 8 - 3 - (self.tw + 6 if time else 0)  # kenar 1+1, sol boşluk 12, sağ 8, ölçü payı 3, zaman sütunu
 
     def sizeHint(self, o, i):
-        return QSize(o.rect.width(), 32)
+        time, title = i.data(Qt.UserRole)
+        w = self.view.viewport().width() or o.rect.width()
+        return QSize(w, 40 if len(self._lines(title, self._text_w(w, time))[0]) < 2 else 58)
+
+    def helpEvent(self, e, view, o, idx):
+        """Başlık "…" ile kesildiyse tam başlık tooltip'te."""
+        time, title = idx.data(Qt.UserRole)
+        if e.type() == QEvent.ToolTip and self._lines(title, self._text_w(o.rect.width(), time))[1]:
+            QToolTip.showText(e.globalPos(), tip(title), view)
+            return True
+        return super().helpEvent(e, view, o, idx)
 
     def paint(self, p, o, idx):
         t = theme.CUR["t"]
@@ -299,20 +339,21 @@ class ChapterDelegate(QStyledItemDelegate):
             p.setBrush(QColor(t["hover"]))
             p.drawRoundedRect(r, 9, 9)
         x = r.x() + 12
+        lh = 18  # satır yüksekliği: zaman ve ilk satır aynı hizada
         if time:
             mf = QFont("JetBrains Mono")
             mf.setPixelSize(12)
             p.setFont(mf)
             p.setPen(QColor(t["muted"]))
-            p.drawText(QRectF(x, r.y(), self.tw, r.height()), Qt.AlignVCenter | Qt.AlignLeft, time)
+            p.drawText(QRectF(x, r.y() + 10, self.tw, lh), Qt.AlignVCenter | Qt.AlignLeft, time)
             x += self.tw + 6
-        f = QFont("Inter")
-        f.setPixelSize(13)
+        f = QFont(self.font)
         f.setWeight(QFont.Medium if (sel or not time) else QFont.Normal)
         p.setFont(f)
         p.setPen(QColor(t["text"]))
-        w = r.right() - 8 - x
-        p.drawText(QRectF(x, r.y(), w, r.height()), Qt.AlignVCenter | Qt.AlignLeft, QFontMetrics(f).elidedText(title, Qt.ElideRight, int(w)))
+        lines = self._lines(title, self._text_w(o.rect.width(), time))[0]
+        for k, ln in enumerate(lines):
+            p.drawText(QRectF(x, r.y() + 10 + k * lh, r.right() - 8 - x, lh), Qt.AlignVCenter | Qt.AlignLeft | Qt.TextDontClip, ln)
         p.restore()
 
 
@@ -326,9 +367,37 @@ class ChapterList(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.setFixedWidth(SIDE)
+        self.setViewportMargins(0, 0, 8, 0)  # satırlarla kaydırma çubuğu arası
         self.setMouseTracking(True)
         self.setAccessibleName("Bölüm listesi")
-        self.currentRowChanged.connect(lambda r: r >= 0 and self.picked.emit(None if r == 0 else r - 1))
+        self._last = None  # son currentRowChanged satırı: aynı tıklama iki kez bildirilmesin
+        self.currentRowChanged.connect(self._changed)
+        self.clicked.connect(lambda ix: self._clicked(ix.row()))
+
+    def _changed(self, r: int) -> None:
+        self._last = r
+        if r >= 0:
+            self.picked.emit(None if r == 0 else r - 1)
+
+    def _clicked(self, r: int) -> None:
+        """Zaten geçerli olan satıra tıklamak currentRowChanged vermez: yine de içeriği açsın."""
+        if self._last == r:
+            self._last = None
+        else:
+            self.picked.emit(None if r == 0 else r - 1)
+
+    def mousePressEvent(self, e):
+        self._last = None
+        super().mousePressEvent(e)
+
+    def clear_sel(self) -> None:
+        """Yanıt gösterilirken hiçbir satır seçili görünmesin."""
+        self.blockSignals(True)
+        self.setCurrentRow(-1)
+        self.clearSelection()
+        self.blockSignals(False)
+        self._last = None
+        self.viewport().update()
 
     def load(self, chs: list[dict], long: bool) -> None:
         """long: saat gösterimi (h:mm:ss) gerekiyor, zaman sütunu geniş."""
@@ -348,6 +417,10 @@ class ChapterList(QListWidget):
         self.setCurrentRow(0 if sel is None else sel + 1)
         self.blockSignals(False)
         self.viewport().update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.scheduleDelayedItemsLayout()  # genişlik değişince satır yükseklikleri yeniden hesaplanır
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape and self.currentRow() > 0:
@@ -369,6 +442,7 @@ class DetailPane(QFrame):
     """Sağ bölme: seçili bölümün ana noktaları; seçim yoksa genel özet. Dar pencerede üstünde ‹ 6 / 12 › adımlayıcı."""
 
     step = Signal(int)
+    goto = Signal(float)  # yanıtın kaynağına tıklandı: bu an
 
     def __init__(self):
         super().__init__(objectName="card")
@@ -392,6 +466,10 @@ class DetailPane(QFrame):
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setWidget(self.body)
+        self._last, self._pin = None, False  # en yeni sorunun etiketi
+        self._pin_timer = QTimer(self, singleShot=True, interval=100)
+        self._pin_timer.timeout.connect(self._unpin)
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._to_last)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 8, 16)
         lay.setSpacing(8)
@@ -399,6 +477,7 @@ class DetailPane(QFrame):
         lay.addWidget(self.scroll, 1)
 
     def _clear(self) -> None:
+        self._last = None
         while self.v.count():
             w = self.v.takeAt(0).widget()
             if w:
@@ -432,6 +511,75 @@ class DetailPane(QFrame):
         self.next.setEnabled(n > 0)
         self.scroll.verticalScrollBar().setValue(0)
 
+    def show_answers(self, r: dict, items: list[dict]) -> None:
+        """Bu videoya sorulanlar eskiden yeniye; en yeni soru görünür yere kaydırılır."""
+        self._clear()
+        self.v.addWidget(caption("SORULAR VE YANITLAR"))
+        for n, a in enumerate(items):
+            if n:
+                line = QFrame(objectName="qaLine")
+                line.setFixedHeight(1)
+                self.v.addSpacing(6)
+                self.v.addWidget(line)
+                self.v.addSpacing(6)
+            self._add_answer(r, a)
+        self.v.addStretch()
+        self.step_lbl.setText("Yanıt")
+        self.prev.setEnabled(False)
+        self.next.setEnabled(bool(r["chapters"]))
+        self.scroll.verticalScrollBar().setValue(0)
+        self._pin = len(items) > 1  # yerleşim oturana kadar en yeni soruda tutulur
+        self._pin_timer.start()
+
+    def _unpin(self) -> None:
+        self._to_last()
+        self._pin = False
+
+    def _to_last(self, *_) -> None:
+        if self._pin and self._last:
+            self.scroll.verticalScrollBar().setValue(self._last.y())
+
+    def _add_answer(self, r: dict, a: dict) -> None:
+        """a: {"q", "state": "wait"|"ok"|"err", "res"}; res ok iken {"text", "sources": [{"t", "text"}]}, err iken metin."""
+        chs, st, res = r["chapters"], a["state"], a["res"]
+        self._last = self._text(a["q"], "askQ")
+        self.v.addWidget(self._last)
+        if st == "wait":
+            self.v.addWidget(self._text("Yanıt hazırlanıyor… İlk soruda model yüklendiği için bir dakika sürebilir.", "hint"))
+        elif st == "err":
+            self.v.addWidget(self._text(res, rich=True))
+            self.v.addWidget(self._text("Yeniden sorabilirsin.", "hint"))
+        else:
+            self.v.addWidget(self._text(res["text"], rich=True))
+            if res["sources"]:
+                self.v.addSpacing(4)
+                self.v.addWidget(QLabel("Dayandığı yerler", objectName="stepLbl", textFormat=Qt.PlainText))
+            elif res["found"]:
+                self.v.addWidget(self._text("Bu yanıt için videoda dayanak gösterilemedi; videodan kontrol et.", "hint"))
+            tw = (40 if r["duration"] < 3600 else 54) + 16
+            for s in res["sources"]:
+                row = QWidget()
+                h = QHBoxLayout(row)
+                h.setContentsMargins(0, 0, 0, 0)
+                h.setSpacing(6)
+                k = chapter_at(chs, s["t"])
+                if k is None:  # bu ana düşen bölüm yok: düz metin
+                    tl = QLabel(fmt(s["t"]), objectName="mono", textFormat=Qt.PlainText)
+                    tl.setContentsMargins(0, 5, 0, 0)
+                    tl.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+                else:
+                    tl = QPushButton(fmt(s["t"]), objectName="rowBtn")
+                    tl.setCursor(Qt.PointingHandCursor)
+                    tl.setAccessibleName(f"Kaynak {fmt(s['t'])}: {chs[k]['title']}")
+                    tl.setToolTip(tip(f"Bölümü aç: {chs[k]['title']}"))
+                    tl.clicked.connect(lambda _=False, t=s["t"]: self.goto.emit(t))
+                tl.setFixedSize(tw, 28)
+                h.addWidget(tl, 0, Qt.AlignTop)
+                lb = self._text(s["text"])
+                lb.setContentsMargins(0, 4, 0, 0)
+                h.addWidget(lb, 1)
+                self.v.addWidget(row)
+
     def show_chapter(self, r: dict, i: int) -> None:
         self._clear()
         c, n = r["chapters"][i], len(r["chapters"])
@@ -464,12 +612,17 @@ class SummaryPage(QWidget):
     back = Signal()
     open_video = Signal()
     retry = Signal()
+    ask = Signal(str)
     NARROW = 600  # bunun altında sol liste gizlenir, sağ bölmede adımlayıcı çıkar
 
     def __init__(self):
         super().__init__()
         self.rec: dict | None = None
         self.sel: int | None = None
+        self.hist: dict[str, list[dict]] = {}  # kayıt kimliği -> sorular [{"q", "state", "res"}]; program kapanana kadar, diske yazılmaz
+        self.showing = False  # sağ bölmede yanıt görünüyor
+        self._ask_state = ""
+        self.setFocusPolicy(Qt.ClickFocus)  # Esc ile kutudan çıkınca odak sayfada kalır
         self.back_btn = icon_btn("Geri")
         self.back_btn.clicked.connect(self.back)
         self.title = ElidedLabel("h1s")
@@ -489,6 +642,7 @@ class SummaryPage(QWidget):
         self.tl.picked.connect(self.pick)
         self.lst.picked.connect(self.pick)
         self.detail.step.connect(lambda d: self.pick(self._step(d)))
+        self.detail.goto.connect(lambda t: self.pick(chapter_at(self.rec["chapters"], t)))
         self.cap = caption("")
         self.end_lbl = QLabel(objectName="mono", textFormat=Qt.PlainText)
         cap_row = QHBoxLayout()
@@ -509,7 +663,7 @@ class SummaryPage(QWidget):
         for lay in (cap_row, tl_row, axis):
             chl.addLayout(lay)
         panes = QHBoxLayout()
-        panes.setContentsMargins(32, 14, 32, 24)
+        panes.setContentsMargins(32, 22, 32, 14)
         panes.setSpacing(16)
         panes.addWidget(self.lst)
         panes.addWidget(self.detail, 1)
@@ -519,6 +673,36 @@ class SummaryPage(QWidget):
         cl.setSpacing(0)
         cl.addWidget(self.chart)
         cl.addLayout(panes, 1)
+
+        self.edit = QLineEdit(maxLength=500, placeholderText="Bu videoya soru sor")
+        self.edit.setFixedHeight(40)
+        self.edit.setAccessibleName("Bu videoya soru sor")
+        self.ask_btn = QPushButton("Sor", objectName="primary")
+        self.ans_btn = QPushButton(objectName="ghost")  # "Sorular (3)"
+        for b in (self.ask_btn, self.ans_btn):
+            b.setFixedHeight(40)
+            b.setCursor(Qt.PointingHandCursor)
+        self.ask_btn.setProperty("wide", True)
+        self.ask_btn.setEnabled(False)
+        self.ans_btn.hide()
+        self.ask_note = QLabel(objectName="hint", wordWrap=True, textFormat=Qt.PlainText)
+        self.ask_note.hide()
+        self.edit.textChanged.connect(self._sync_ask)
+        self.edit.returnPressed.connect(self._submit)
+        self.edit.installEventFilter(self)
+        self.ask_btn.clicked.connect(self._submit)
+        self.ans_btn.clicked.connect(self._show_ans)
+        ask_row = QHBoxLayout()
+        ask_row.setSpacing(8)
+        ask_row.addWidget(self.edit, 1)
+        ask_row.addWidget(self.ask_btn)
+        ask_row.addWidget(self.ans_btn)
+        ask_box = QVBoxLayout()
+        ask_box.setContentsMargins(32, 0, 32, 18)
+        ask_box.setSpacing(6)
+        ask_box.addLayout(ask_row)
+        ask_box.addWidget(self.ask_note)
+        cl.addLayout(ask_box)
 
         # görünüm 1: özet yok (başarısız / atlandı)
         self.msg_h = QLabel(objectName="h1s", alignment=Qt.AlignCenter, textFormat=Qt.PlainText)
@@ -554,9 +738,16 @@ class SummaryPage(QWidget):
         lay.addWidget(self.views, 1)
         self.setTabOrder(self.open_btn, self.tl)
         self.setTabOrder(self.tl, self.lst)
+        self.setTabOrder(self.lst, self.edit)
+        self.setTabOrder(self.edit, self.ask_btn)
+        self.setTabOrder(self.ask_btn, self.ans_btn)
 
     def load(self, r: dict, sel: int | None = None, err: str = "") -> None:
         """r: clean() çıktısı. err: son yeniden denemenin hatası (kayıttaki nedenin yerine gösterilir)."""
+        same = bool(self.rec) and self.rec["id"] == r["id"]
+        if not same:  # yeni kayıt: özetle açılır; soruları hist'te durur
+            self.showing = False
+            self.edit.clear()
         self.rec = r
         self.title.set_full(r["title"])
         ok = video_exists(r)
@@ -570,7 +761,10 @@ class SummaryPage(QWidget):
             self.cap.setText(f"{len(chs)} BÖLÜM")
             self.end_lbl.setText(fmt(r["duration"]))
             self._mode()
-            self.pick(sel if sel is not None and sel < len(chs) else None)
+            if same and self.showing and self.ans:  # aynı kaydın yeniden yüklenmesi yanıtı silmez
+                self._show_ans()
+            else:
+                self.pick(sel if sel is not None and sel < len(chs) else None)
         else:
             self.views.setCurrentIndex(1)
             failed = r["status"] == "failed"
@@ -595,7 +789,67 @@ class SummaryPage(QWidget):
         i = (-1 if self.sel is None else self.sel) + d
         return None if i < 0 else min(i, len(self.rec["chapters"]) - 1)
 
+    def _sync_ask(self) -> None:
+        self.ask_btn.setEnabled(self._ask_state == "" and bool(self.edit.text().strip()))
+
+    def set_ask(self, state: str, note: str = "") -> None:
+        """state: "" sorulabilir | "run" yanıt hazırlanıyor | "block" şimdi sorulamaz (note nedenini söyler)."""
+        self._ask_state = state
+        self.ask_note.setText(note)
+        self.ask_note.setVisible(bool(note))
+        self._sync_ask()
+
+    def _submit(self) -> None:
+        if self.ask_btn.isEnabled():
+            self.ask.emit(self.edit.text().strip())
+
+    @property
+    def ans(self) -> dict | None:
+        """Açık kaydın son sorusu."""
+        h = self.hist.get(self.rec["id"]) if self.rec else None
+        return h[-1] if h else None
+
+    def begin_ask(self, q: str) -> None:
+        h = self.hist.setdefault(self.rec["id"], [])
+        if h and h[-1]["state"] == "err":  # yeniden deneme: başarısız olanın yerine geçer
+            h.pop()
+        h.append({"q": q, "state": "wait", "res": None})
+        self.edit.clear()  # soru sağ bölmede görünüyor
+        self._show_ans()
+
+    def answered(self, rid: str, kind: str, val) -> None:
+        """Yanıt/hata kendi kaydının geçmişine yazılır (kayıt silindiyse atılır); yalnız o kaydın yanıt görünümündeyse kendiliğinden gösterilir."""
+        a, here = (self.hist.get(rid) or [None])[-1], bool(self.rec) and self.rec["id"] == rid
+        if not a or a["state"] != "wait":
+            return
+        if kind == "ok" and isinstance(val, dict):
+            srcs = [{"t": max(_num(x.get("t")), 0.0), "text": str(x.get("text") or "").strip()}
+                    for x in _list(val.get("sources")) if isinstance(x, dict)]
+            a.update(state="ok", res={"text": str(val.get("text") or "").strip(), "sources": srcs, "found": bool(val.get("found"))})
+        else:
+            a.update(state="err", res=str(val) if kind == "err" and val else "Yanıt alınamadı.")
+            if here and not self.edit.text().strip():  # yeniden yazdırma; bu arada yazılan yeni soruya dokunma
+                self.edit.setText(a["q"])
+        if here and self.showing:
+            self._show_ans()
+        self._sync_back()
+
+    def _show_ans(self) -> None:
+        if not (self.ans and self.rec):
+            return
+        self.showing = True
+        self.sel = self.tl.sel = None
+        self.tl.update()
+        self.lst.clear_sel()
+        self.detail.show_answers(self.rec, self.hist[self.rec["id"]])
+        self._sync_back()
+
+    def _sync_back(self) -> None:
+        self.ans_btn.setText(f"Sorular ({len(self.hist.get(self.rec['id'], [])) if self.rec else 0})")
+        self.ans_btn.setVisible(bool(self.ans) and not self.showing)
+
     def pick(self, i: int | None) -> None:
+        self.showing = False
         self.sel = i
         self.tl.sel = i
         self.tl.update()
@@ -604,6 +858,7 @@ class SummaryPage(QWidget):
             self.detail.show_overview(self.rec)
         else:
             self.detail.show_chapter(self.rec, i)
+        self._sync_back()
 
     def _mode(self) -> None:
         """Bölüm yoksa çizgi ve liste yok; dar pencerede liste yerine adımlayıcı."""
@@ -615,11 +870,23 @@ class SummaryPage(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self.lst.setFixedWidth(max(SIDE, min(420, self.width() * 38 // 100)))
         self._mode()
+
+    def eventFilter(self, obj, e):
+        """Kutudayken Esc kullanıcıyı sayfadan atmaz: yalnız odak kutudan çıkar."""
+        if obj is self.edit and e.type() == QEvent.KeyPress and e.key() == Qt.Key_Escape:
+            self.edit.clearFocus()
+            self.setFocus()
+            return True
+        return super().eventFilter(obj, e)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
-            self.back.emit()
+            if self.showing:
+                self.pick(None)
+            else:
+                self.back.emit()
         else:
             super().keyPressEvent(e)
 

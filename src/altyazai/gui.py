@@ -24,6 +24,7 @@ from .overlay import Overlay
 
 MEDIA_FILTER = "Video ve ses dosyaları (" + " ".join(f"*.{e}" for e in sorted(MEDIA_EXTS)) + ");;Tüm dosyalar (*)"
 MAIN_SIZE, SETTINGS_SIZE, PAGE_SIZE = (720, 480), (720, 660), (720, 617)  # PAGE_SIZE: özet ve Videolarım
+SUMMARY_SIZE = (960, 720)  # özetin ilk boyutu (ekrana göre kısılır)
 RETRY_CLOSE_WAIT = 60  # sn: kapanırken özet denemesinin kendiliğinden bitmesi için azami bekleme
 PAGE_MAIN, PAGE_SETTINGS, PAGE_SUMMARY, PAGE_LIBRARY = range(4)
 STEP_TITLES = ("Video indiriliyor", "Yazıya dökülüyor", "Türkçeye çevriliyor", "Altyazı gömülüyor")
@@ -190,6 +191,28 @@ class InsightsWorker(QThread):
             self.failed.emit((str(e) or type(e).__name__)[:300])
 
 
+class AskWorker(QThread):
+    """Kayıttaki metne göre soruyu yanıtlar (ask.answer); ağ/model çağrısı yapar."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, rec_id: str, question: str, cfg: Config):
+        super().__init__()
+        self.rec_id, self.question, self.cfg = rec_id, question, cfg
+
+    def run(self):
+        try:
+            from .ask import answer
+
+            rec = library.load(self.rec_id)
+            if not rec:
+                raise RuntimeError("Bu videonun kaydı bulunamadı.")
+            self.done.emit(answer(rec, self.question, self.cfg))
+        except Exception as e:
+            self.failed.emit((str(e) or type(e).__name__)[:300])
+
+
 def _summary_id(source: str) -> str:
     """Biten işin kütüphane kaydı özetliyse ya da özeti yeniden denenebilirse kimliği, yoksa boş."""
     from . import pipeline  # tembel: pipeline ağır modüller çeker
@@ -240,6 +263,9 @@ class MainWindow(QMainWindow):
         self.expander: ExpandWorker | None = None
         self.retrier: InsightsWorker | None = None  # özet yeniden denemesi (tek seferde bir tane; altyazı kuyruğuyla yan yana çalışmaz)
         self._retry_id = ""
+        self.asker: AskWorker | None = None  # videoya soru (tek seferde bir tane; kuyruk, özet denemesi ve canlı modla yan yana çalışmaz)
+        self._ask_id = ""
+        self._ask_res: tuple | None = None
         self._retry_res: tuple | None = None
         self._retry_err: dict[str, str] = {}  # kayıt kimliği -> son yeniden denemenin hatası (oturum boyunca)
         self._sum_from = PAGE_MAIN
@@ -466,7 +492,14 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(i)
         w, h = {PAGE_MAIN: MAIN_SIZE, PAGE_SETTINGS: SETTINGS_SIZE}.get(i, PAGE_SIZE)
         self.setMinimumSize(w, h)
-        self.resize(w, h)
+        if i == PAGE_SUMMARY:  # özet daha ferah açılır, ama ekrana sığar (en küçük boyutun altına inmez)
+            a, fr = self.screen().availableGeometry(), self.frameSize() - self.size()
+            w, h = max(w, min(SUMMARY_SIZE[0], a.width() - fr.width())), max(h, min(SUMMARY_SIZE[1], a.height() - fr.height()))
+        if not self.isMaximized():  # kullanıcının ekranı kaplayan penceresine dokunma
+            self.resize(w, h)
+            if i == PAGE_SUMMARY and not self.isFullScreen():  # büyüyen pencere ekran dışına taşmasın
+                g = self.frameGeometry()
+                self.move(max(a.left(), min(g.x(), a.right() + 1 - g.width())), max(a.top(), min(g.y(), a.bottom() + 1 - g.height())))
         if i == PAGE_MAIN:
             self._sync_segment()
             self.url.setFocus()
@@ -741,7 +774,7 @@ class MainWindow(QMainWindow):
     def _pump(self):
         """Sıradaki bekleyen işi başlatır (tek seferde bir iş; ayarlar şimdi okunur)."""
         job = self.q.next_waiting()
-        if self.worker or self.retrier or not job or self._closing:  # özet denemesi sürerken kuyruk bekler (aynı model)
+        if self.worker or self.retrier or self.asker or not job or self._closing:  # özet denemesi ya da soru sürerken kuyruk bekler (aynı model)
             return
         job.state, self.cur = "run", job
         self._fail_msg = ""
@@ -759,6 +792,7 @@ class MainWindow(QMainWindow):
         self._refresh_list()
         w.start()
         self._sync_retry()
+        self._sync_ask()
 
     def _progress(self, stage: str, frac: float):
         if self._first is None:
@@ -789,6 +823,7 @@ class MainWindow(QMainWindow):
             self.cur.state, self.cur.error = "fail", "İşlem beklenmedik şekilde sona erdi."
         self._refresh_list()
         self._sync_retry()
+        self._sync_ask()
         if self.q.next_waiting():
             return self._pump()
         self._show_summary()
@@ -824,6 +859,7 @@ class MainWindow(QMainWindow):
         sp.back.connect(lambda: self._show_page(self._sum_from))
         sp.open_video.connect(lambda: self._open_video(sp.rec))
         sp.retry.connect(lambda: self._start_retry(sp.rec["id"]))
+        sp.ask.connect(self._start_ask)
         lp.back.connect(lambda: self._show_page(PAGE_MAIN))
         lp.add_video.connect(lambda: self._show_page(PAGE_MAIN))
         lp.open_summary.connect(self._open_from_library)
@@ -850,6 +886,7 @@ class MainWindow(QMainWindow):
     def _load_summary(self, r: dict):
         self.sum_page.load(r, err=self._retry_err.get(r["id"], ""))
         self._sync_retry()
+        self._sync_ask()
 
     def _load_library(self, confirm: str | None = None):
         try:
@@ -877,6 +914,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as e:
             self._error(f"Kayıt silinemedi: {e}")
         self._retry_err.pop(rec_id, None)
+        self.sum_page.hist.pop(rec_id, None)
         self._load_library()
 
     def _sync_retry(self):
@@ -884,14 +922,57 @@ class MainWindow(QMainWindow):
         rid = (self.sum_page.rec or {}).get("id")
         if self.retrier:
             state, note = ("run", "") if self._retry_id == rid else ("block", "Başka bir özet hazırlanıyor.")
+        elif self.asker:
+            state, note = "block", "Soru yanıtlanırken yeniden denenemez."
         elif self.worker:
             state, note = "block", "Altyazı kuyruğu çalışırken yeniden denenemez."
         else:
             state, note = "", ""
         self.sum_page.set_retry(state, note)
 
+    def _sync_ask(self):
+        """Özet sayfasındaki soru kutusu: kuyruk, özet denemesi, canlı mod ya da başka soru sürerken kapalı (neden gösterilir)."""
+        rid = (self.sum_page.rec or {}).get("id")
+        if self.asker:
+            state, note = ("run", "") if self._ask_id == rid else ("block", "Başka bir soru yanıtlanıyor.")
+        elif self.worker:
+            state, note = "block", "Altyazı kuyruğu çalışırken soru sorulamaz."
+        elif self.retrier:
+            state, note = "block", "Özet hazırlanırken soru sorulamaz."
+        elif self.session:
+            state, note = "block", "Canlı altyazı açıkken soru sorulamaz."
+        else:
+            state, note = "", ""
+        self.sum_page.set_ask(state, note)
+
+    def _start_ask(self, question: str):
+        rid = (self.sum_page.rec or {}).get("id")
+        if not rid or not question or self.asker or self.worker or self.retrier or self.session or self._closing:
+            return
+        self._ask_id, self._ask_res = rid, None
+        self.asker = w = AskWorker(rid, question, self.cfg)
+        w.done.connect(lambda res: setattr(self, "_ask_res", ("ok", res)))
+        w.failed.connect(lambda msg: setattr(self, "_ask_res", ("err", msg)))
+        w.finished.connect(self._ask_finished)
+        self.sum_page.begin_ask(question)
+        w.start()
+        self._sync_ask()
+        self._sync_retry()
+
+    def _ask_finished(self):
+        """İş parçacığı bitti: yanıt (açık kayıt hâlâ aynıysa) sayfaya yazılır, bekleyen kuyruk sürer."""
+        if self._closing or not self.asker:  # kapatma sorusu açık: sonuç "Hayır"da işlenir (geç gelen sinyal ikinci kez işlemez)
+            return
+        self.asker.wait()
+        kind, val = self._ask_res or ("err", "Yanıt alınamadı.")
+        rid, self.asker, self._ask_res = self._ask_id, None, None
+        self.sum_page.answered(rid, kind, val)
+        self._sync_ask()
+        self._sync_retry()
+        self._pump()
+
     def _start_retry(self, rec_id: str):
-        if self.retrier or self.worker or self._closing:
+        if self.retrier or self.worker or self.asker or self._closing:
             return
         self._retry_id, self._retry_res = rec_id, None
         self.retrier = w = InsightsWorker(rec_id, self.cfg)
@@ -900,6 +981,7 @@ class MainWindow(QMainWindow):
         w.finished.connect(self._retry_finished)
         w.start()
         self._sync_retry()
+        self._sync_ask()
 
     def _retry_finished(self):
         """İş parçacığı bitti: sonuç sayfaya/listeye yansır, bekleyen kuyruk sürer."""
@@ -917,6 +999,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() == PAGE_LIBRARY:
             self._load_library(self.lib_page.confirm)
         self._sync_retry()
+        self._sync_ask()
         self._pump()
 
     # ---------- canlı ----------
@@ -929,6 +1012,9 @@ class MainWindow(QMainWindow):
             self.overlay.clear()
             self.live_status.setText("Durduruluyor...")
             return
+        if self.asker:  # aynı model: soru bitene kadar canlı mod başlamaz
+            self.live_status.setText("Soru yanıtlanırken canlı altyazı başlatılamaz.")
+            return
         self.session = LiveSession(self.cfg)
         self.session.text.connect(self.overlay.show_text)
         self.session.status.connect(self.live_status.setText)
@@ -936,12 +1022,14 @@ class MainWindow(QMainWindow):
         self.session.finished.connect(self._live_finished)
         self.session.start()
         self.live_btn.setText("Durdur")
+        self._sync_ask()
 
     def _live_finished(self):
         self.session = None
         self.live_btn.setText("Başlat")
         self.live_btn.setEnabled(True)
         self.live_status.setText("Durduruldu.")
+        self._sync_ask()
 
     def _live_error(self, msg: str):
         self._error(f"Canlı altyazı durdu:\n{msg}")
@@ -961,12 +1049,14 @@ class MainWindow(QMainWindow):
                     self._expand_finished()
                 if self.retrier and not self.retrier.isRunning():
                     self._retry_finished()
+                if self.asker and not self.asker.isRunning():
+                    self._ask_finished()
                 self._pump()
                 self._expand_next()
                 return e.ignore()
         self._closing = True  # kuyruktaki geç olaylar yeni iş başlatmasın
         self._expand_q.clear()
-        for t in [t for t in (self.worker, self.expander, self.retrier) if t]:  # liste soru sonrası yeniden alınır
+        for t in [t for t in (self.worker, self.expander, self.retrier, self.asker) if t]:  # liste soru sonrası yeniden alınır
             t.blockSignals(True)  # geç gelen sinyal yok edilmiş pencereye ulaşmasın
             if t is self.retrier:  # ffmpeg bölüm yazıyor olabilir: terminate büyük geçici dosya bırakır; pencere gizli, olaylar işlenerek beklenir
                 self.hide()
@@ -974,7 +1064,7 @@ class MainWindow(QMainWindow):
                 while t.isRunning() and time.monotonic() < end:
                     t.wait(50)
                     QApplication.processEvents()
-            if not t.wait(2000):
+            if not t.wait(300 if t is self.asker else 2000):  # soru yalnız ağ bekler: uzun beklenmez
                 t.terminate()
                 t.wait(500)
         if self.session:

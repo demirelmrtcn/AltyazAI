@@ -37,7 +37,8 @@ def _system(must_keep: list[str] | None = None) -> str:
     return s
 
 
-def _call(system: str, user: str, cfg: Config, timeout: float = 600, think: bool = False) -> str:
+def _call(system: str, user: str, cfg: Config, timeout: float = 600, think: bool = False,
+          num_ctx: int = 8192) -> str:
     """think: Ollama modeli yanıttan önce düşünür (yavaş, daha güvenilir); desteklemeyen modelde düşünmeden sorulur."""
     if cfg.provider == "anthropic":
         import anthropic
@@ -46,7 +47,7 @@ def _call(system: str, user: str, cfg: Config, timeout: float = 600, think: bool
                                    system=system, messages=[{"role": "user", "content": user}])
         return "".join(b.text for b in r.content if b.type == "text")
     body = {"model": cfg.ollama_model, "stream": False, "think": think, "keep_alive": "2m",
-            "options": {"temperature": 0.2, "num_ctx": 8192},
+            "options": {"temperature": 0.2, "num_ctx": num_ctx},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     req = urllib.request.Request(cfg.ollama_url.rstrip("/") + "/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
@@ -55,7 +56,7 @@ def _call(system: str, user: str, cfg: Config, timeout: float = 600, think: bool
             return json.load(r)["message"]["content"]
     except urllib.error.HTTPError as e:
         if think and e.code == 400:  # "does not support thinking"
-            return _call(system, user, cfg, timeout)
+            return _call(system, user, cfg, timeout, num_ctx=num_ctx)
         raise
 
 

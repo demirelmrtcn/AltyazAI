@@ -148,6 +148,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: tran
 /* özet ve videolarım */
 #mono {{ font-family: 'JetBrains Mono'; font-size: 12px; color: {t['muted']}; }}
 #ptText {{ font-size: 14px; }}
+#askQ {{ font-size: 14px; font-weight: 600; }}
+#qaLine {{ background: {t['border']}; border: 0; }}
 #libTitle {{ font-size: 14px; font-weight: 500; }}
 #libMeta {{ font-size: 12px; color: {t['muted']}; }}
 #libErr {{ font-size: 12px; color: {t['error']}; }}
