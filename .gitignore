@@ -9,3 +9,4 @@ out/
 .pytest_cache/
 cookies*.txt
 brag-output*/
+docs/PLAN.md
