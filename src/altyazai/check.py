@@ -1,4 +1,4 @@
-"""Gizli `--check`: paketlenmiş sürümün parçalarını sınar, raporu %APPDATA%/AltyazAI/check.txt'ye yazar."""
+"""Gizli `--check`: paketlenmiş sürümün parçalarını sınar, raporu %APPDATA% (macOS: ~/Library/Application Support)/AltyazAI/check.txt'ye yazar."""
 import math
 import os
 import shutil
@@ -32,6 +32,19 @@ def _try(device: str, wav: str) -> str:
         return f"FAIL {type(e).__name__}: {e}"
 
 
+def _try_mlx(wav: str) -> str:
+    try:
+        import mlx_whisper
+        from .transcribe import _mlx_repo
+        import numpy as np
+        with wave.open(wav) as w:  # uygulama gibi diziyi ver: dosya yolu PATH'te ffmpeg ister
+            a = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        r = mlx_whisper.transcribe(a, path_or_hf_repo=_mlx_repo("tiny"), language="en")
+        return f"OK ({len(r['segments'])} segments)"
+    except Exception as e:
+        return f"FAIL {type(e).__name__}: {e}"
+
+
 def run() -> None:
     from PySide6.QtGui import QFontDatabase, QGuiApplication
     from . import gui_theme as theme
@@ -43,8 +56,10 @@ def run() -> None:
     n0 = len(QFontDatabase.families())
     theme.load_fonts()
     fonts = len(QFontDatabase.families()) - n0
-    _add_cuda_dlls()
-    import ctranslate2
+    mac = sys.platform == "darwin"
+    if not mac:
+        _add_cuda_dlls()
+        import ctranslate2
     deno = shutil.which("deno", path=os.pathsep.join([getattr(sys, "_MEIPASS", ""), str(Path(sys.executable).parent)])) or shutil.which("deno")
     wav = os.path.join(tempfile.mkdtemp(), "t.wav")
     _wav(wav)
@@ -55,11 +70,13 @@ def run() -> None:
         f"deno: {deno}",
         f"fonts loaded: {fonts}",
         f"glossary exists: {Path(__import__('altyazai.config', fromlist=['x']).GLOSSARY_PATH).exists()}",
+    ] + ([f"mlx transcribe: {_try_mlx(wav)}"] if mac else [
         f"ctranslate2 cuda devices: {ctranslate2.get_cuda_device_count()}",
         f"cpu transcribe: {_try('cpu', wav)}",
         f"cuda transcribe: {_try('cuda', wav)}",
-    ]
-    out = Path(os.environ.get("APPDATA", ".")) / "AltyazAI" / "check.txt"
+    ])
+    base = Path.home() / "Library" / "Application Support" if mac else Path(os.environ.get("APPDATA", "."))
+    out = base / "AltyazAI" / "check.txt"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     del app

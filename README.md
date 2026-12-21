@@ -41,6 +41,25 @@ The first run downloads the Whisper model, which can take a few minutes.
 </details>
 
 <details>
+<summary><b>🍎 macOS, no Python needed</b></summary>
+
+You need Apple Silicon (M1 or newer) and macOS 13+.
+
+1. Download [`AltyazAI-macOS.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-macOS.zip) (291 MB), open it and drag `AltyazAI.app` into Applications.
+2. The app is not notarized by Apple, so the first launch is blocked. Open it once, then go to System Settings → Privacy & Security and click **Open Anyway**.
+3. Install [Ollama](https://ollama.com) for the translation, then run `ollama pull gemma4:e4b`.
+
+Transcription runs on the Apple GPU through MLX. The first run downloads the Whisper model, which can take a few minutes.
+
+Live mode also needs the [BlackHole](https://existential.audio/blackhole/) virtual audio device:
+
+1. `brew install blackhole-2ch`, then restart the Mac (or run `sudo killall coreaudiod`) so that BlackHole shows up.
+2. In Audio MIDI Setup, create a Multi-Output Device and tick both your speakers and BlackHole.
+3. Set that device as the system sound output. The first time live mode starts, allow microphone access: macOS treats BlackHole as an input.
+
+</details>
+
+<details>
 <summary><b>🐍 From source (Windows, macOS, Linux)</b></summary>
 
 You need Python 3.11+, [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) (or a Claude API key).
@@ -54,19 +73,6 @@ uv run altyazai gui
 ```
 
 On Windows, `.venv\Scripts\altyazai-gui.exe` opens the app without a console window, so you can point a desktop shortcut at it.
-
-</details>
-
-<details>
-<summary><b>🍎 Extra steps for macOS</b></summary>
-
-You need Apple Silicon (M1 or newer). Live mode also needs the [BlackHole](https://existential.audio/blackhole/) virtual audio device:
-
-1. `brew install blackhole-2ch`
-2. In Audio MIDI Setup, create a Multi-Output Device and tick both BlackHole and your speakers.
-3. Set that device as the system sound output.
-
-Live mode has not been tested on macOS yet.
 
 </details>
 
@@ -303,7 +309,7 @@ src/altyazai/
   glossary.txt    terms that stay in English
   assets/         app icon, logo, fonts (OFL)
 assets/logo/      logo sources (SVG)
-packaging/        build scripts for the Windows exe and CUDA zip (PyInstaller)
+packaging/        build scripts for the Windows exe, CUDA zip and macOS app (PyInstaller)
 tests/            pytest tests
 docs/             plan, images/ (README images), video/ (launch videos)
 README.md         English, README.tr.md Turkish

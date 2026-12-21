@@ -41,6 +41,25 @@ Sana uyan kurulumu seç.
 </details>
 
 <details>
+<summary><b>🍎 macOS, Python gerekmez</b></summary>
+
+Apple Silicon (M1 ve üstü) ve macOS 13+ gerekir.
+
+1. [`AltyazAI-macOS.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-macOS.zip) dosyasını indir (291 MB), aç ve `AltyazAI.app`'i Uygulamalar klasörüne sürükle.
+2. Uygulama Apple onaylı (notarized) olmadığı için ilk açılış engellenir. Bir kez açmayı dene, sonra Sistem Ayarları → Gizlilik ve Güvenlik'te **Yine de Aç**'a tıkla.
+3. Çeviri için [Ollama](https://ollama.com) kur, sonra `ollama pull gemma4:e4b` komutunu çalıştır.
+
+Ses çözümü MLX ile Apple GPU'sunda çalışır. İlk çalıştırmada Whisper modeli indirilir; birkaç dakika sürebilir.
+
+Canlı mod için ayrıca [BlackHole](https://existential.audio/blackhole/) sanal ses aygıtı gerekir:
+
+1. `brew install blackhole-2ch`, ardından BlackHole'un görünmesi için Mac'i yeniden başlat (ya da `sudo killall coreaudiod` çalıştır).
+2. Audio MIDI Setup'ta (Ses MIDI Ayarları) bir Multi-Output Device (Çoklu Çıkış Aygıtı) oluştur; hoparlörünü ve BlackHole'u işaretle.
+3. Sistemin ses çıkışını bu aygıta çevir. Canlı mod ilk açıldığında mikrofon iznini ver: macOS BlackHole'u bir giriş aygıtı sayar.
+
+</details>
+
+<details>
 <summary><b>🐍 Kaynaktan (Windows, macOS, Linux)</b></summary>
 
 Python 3.11+, [uv](https://docs.astral.sh/uv/) ve [Ollama](https://ollama.com) (ya da Claude API anahtarı) gerekir.
@@ -54,19 +73,6 @@ uv run altyazai gui
 ```
 
 Windows'ta `.venv\Scripts\altyazai-gui.exe` uygulamayı konsol penceresi olmadan açar; masaüstüne bunun kısayolunu koyabilirsin.
-
-</details>
-
-<details>
-<summary><b>🍎 macOS için ek adımlar</b></summary>
-
-Apple Silicon (M1 ve üstü) gerekir. Canlı mod için ayrıca [BlackHole](https://existential.audio/blackhole/) sanal ses aygıtı gerekir:
-
-1. `brew install blackhole-2ch`
-2. Audio MIDI Setup'ta bir Multi-Output Device (Çoklu Çıkış Aygıtı) oluştur; BlackHole'u ve hoparlörünü işaretle.
-3. Sistemin ses çıkışını bu aygıta çevir.
-
-Canlı mod macOS'ta henüz denenmedi.
 
 </details>
 
@@ -289,7 +295,7 @@ src/altyazai/
   glossary.txt    İngilizce kalacak terimler
   assets/         uygulama ikonu, logo, yazı tipleri (OFL)
 assets/logo/      logo kaynakları (SVG)
-packaging/        Windows exe ve CUDA zip derleme betikleri (PyInstaller)
+packaging/        Windows exe, CUDA zip ve macOS uygulaması derleme betikleri (PyInstaller)
 tests/            pytest testleri
 docs/             plan, images/ (README görselleri), video/ (tanıtım videoları)
 README.md         İngilizce, README.tr.md Türkçe
