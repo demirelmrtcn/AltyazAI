@@ -25,7 +25,7 @@ LIVE_TIMEOUT = 20  # canlı çeviri isteği zaman aşımı (sn)
 PENDING_MAX = 2  # işlenmeyi bekleyen parça sınırı; aşılırsa en eskiler atılır (gecikme birikmesin)
 SHORT_WORDS = 4  # bundan az kelimeli parça tek başına satır olmaz, sonrakiyle birleşir
 CARRY_MAX_WORDS = 40  # bekletilen metin bu kadar kelimeyi geçince beklemeden çevrilir
-CARRY_IDLE_S = 2.0  # bekletilen metin, yeni konuşma gelmezse bu kadar sn sonra tek başına çevrilir
+CARRY_IDLE_S = 2.0  # bekletilen metin, bu kadar sn sonra tek başına çevrilir (kısa parça konuşma sürdükçe bekler)
 
 class Segmenter:
     """Enerji tabanlı basit bölütleyici: feed() tamamlanan (ses, süre_sınırında_kesildi) parçalarını döner."""
@@ -78,7 +78,9 @@ class Joiner:
         self.text = ""
         return en
 
-    def flush(self, now: float) -> str | None:
+    def flush(self, now: float, speaking: bool = False) -> str | None:
+        if speaking and len(self.text.split()) < SHORT_WORDS:
+            self.since = now  # devamı söyleniyor: kısa parça onu bekler (uzun yarım parça beklemez, gecikme büyümesin)
         if self.text and now - self.since >= CARRY_IDLE_S:
             text, self.text = self.text, ""
             return text
@@ -144,6 +146,11 @@ class LiveSession(QObject):
                 if not self._stop.is_set():
                     self.text.emit(tr)
 
+            def idle():
+                # boş turda safe() çağrılmaz: hata sayacını sıfırlardı
+                if en := joiner.flush(time.monotonic(), seg._speech):
+                    safe(show, en)
+
             def safe(fn, *a):
                 try:
                     fn(*a)
@@ -161,8 +168,7 @@ class LiveSession(QObject):
                     self.status.emit("Model yükleniyor...")
                     transcribe(np.zeros(RATE, np.float32), self.cfg.whisper_model)  # ısınma, modelin kullanılacağı thread'de
                     ready.set()
-                    drain(pending, self._stop, lambda item: safe(handle, item),
-                          lambda: safe(show, joiner.flush(time.monotonic())))
+                    drain(pending, self._stop, lambda item: safe(handle, item), idle)
                 except Exception as e:
                     self.error.emit(str(e))
                     self._stop.set()

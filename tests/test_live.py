@@ -74,6 +74,16 @@ def test_joiner_short_piece_waits_then_flushes():
     assert j.flush(5 + CARRY_IDLE_S) == "Right." and j.flush(99) is None
 
 
+def test_joiner_short_piece_waits_while_speaking():
+    j = Joiner()
+    assert j.push("Okay, so.", False, 0) is None
+    assert j.flush(5, speaking=True) is None  # sonraki parça 2 sn'den uzun sürüyor
+    assert j.flush(5.5) is None
+    assert j.push("Let us look at the loss.", False, 6) == "Okay, so. Let us look at the loss."
+    long = "one two three four five"
+    assert j.push(long, True, 10) is None and j.flush(10 + CARRY_IDLE_S, speaking=True) == long
+
+
 def test_joiner_does_not_hold_forever():
     j, words = Joiner(), " ".join(["word"] * 15)
     assert j.push(words, True, 0) is None and j.push(words, True, 1) is None
@@ -84,3 +94,43 @@ def test_drain_calls_idle_when_empty():
     pending, stop, calls = deque(), threading.Event(), []
     drain(pending, stop, None, lambda: (calls.append(1), stop.set()))
     assert calls == [1]
+
+
+def test_live_stops_after_repeated_failures(monkeypatch):
+    """Parçalar arasında boş kalan süre hata sayacını sıfırlamamalı (ör. Ollama kapalıyken oturum durmalı)."""
+    import time
+
+    from PySide6.QtCore import Qt
+
+    from altyazai import live, transcribe, translate
+    from altyazai.config import Config
+
+    class FakeCapture:
+        n = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def read(self):
+            time.sleep(0.12)  # işçi parçalar arasında boşta kalsın
+            self.n += 1
+            return np.concatenate([tone(1), sil(1)]) if self.n <= 2 * live.MAX_FAILS else sil(0.1)
+
+    def fail(*a, **k):
+        raise RuntimeError("Ollama kapalı")
+
+    class Seg:
+        text = "this is a full sentence"
+
+    monkeypatch.setattr(live, "Capture", FakeCapture)
+    monkeypatch.setattr(transcribe, "transcribe", lambda *a, **k: [Seg()])
+    monkeypatch.setattr(translate, "translate_one", fail)
+    session, errors = live.LiveSession(Config()), []
+    session.error.connect(errors.append, Qt.DirectConnection)
+    session.start()
+    session.wait(5)
+    session.stop()
+    assert errors and "üst üste" in errors[0]
