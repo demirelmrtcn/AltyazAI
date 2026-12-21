@@ -10,3 +10,4 @@ out/
 cookies*.txt
 brag-output*/
 docs/PLAN.md
+.DS_Store

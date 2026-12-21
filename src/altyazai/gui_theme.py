@@ -79,7 +79,7 @@ def logo_pixmap(t: dict, height: int = 24) -> QPixmap:
 
 
 def app_icon() -> QIcon:
-    return QIcon(str(ASSETS / ("altyazai.ico" if sys.platform == "win32" else "icon-512.png")))
+    return QIcon(str(ASSETS / ("altyazai.ico" if sys.platform == "win32" else "icon-1024.png")))
 
 
 def stylesheet(t: dict) -> str:

@@ -20,15 +20,14 @@ deno = shutil.which("deno", path=str(Path(sys.executable).parent)) or shutil.whi
 if not deno:
     sys.exit("deno bulunamadı (venv'de 'deno' paketi kurulu olmalı)")
 
-# .icns: icon-512.png'den iconutil ile
+# .icns: icon-1024.png'den iconutil ile
 tmp = Path(tempfile.mkdtemp())
 iconset = tmp / "AltyazAI.iconset"
 iconset.mkdir()
 for s in (16, 32, 128, 256, 512):
     for scale, px in (("", s), ("@2x", s * 2)):
-        if px <= 512:
-            subprocess.run(["sips", "-z", str(px), str(px), str(PKG / "assets" / "icon-512.png"),
-                            "--out", str(iconset / f"icon_{s}x{s}{scale}.png")], check=True, capture_output=True)
+        subprocess.run(["sips", "-z", str(px), str(px), str(PKG / "assets" / "icon-1024.png"),
+                        "--out", str(iconset / f"icon_{s}x{s}{scale}.png")], check=True, capture_output=True)
 icns = tmp / "AltyazAI.icns"
 subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icns)], check=True)
 
@@ -69,4 +68,6 @@ subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check
 zip_path = DIST / "AltyazAI-macOS.zip"
 zip_path.unlink(missing_ok=True)
 subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(zip_path)], check=True)
+for leftover in (app, DIST / "AltyazAI"):  # dağıtılan zip; dist'teki .app Launchpad'de ikinci AltyazAI olarak görünüyordu
+    shutil.rmtree(leftover)
 print(f"Hazır: {zip_path} ({zip_path.stat().st_size / 1e6:.0f} MB)")
