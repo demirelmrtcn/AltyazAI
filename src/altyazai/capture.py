@@ -1,6 +1,7 @@
 """Sistem sesini 16 kHz mono float32 olarak yakalar (Windows: WASAPI loopback, macOS: BlackHole)."""
 import queue
 import sys
+import time
 
 import numpy as np
 
@@ -92,8 +93,21 @@ class Capture:
             )
         d = sd.query_devices(idx)
         self._rate, self._ch = int(d["default_samplerate"]), int(d["max_input_channels"])
-        self._stream = sd.InputStream(
-            device=idx, channels=self._ch, samplerate=self._rate, dtype="float32",
-            blocksize=int(self._rate * CHUNK_S), callback=lambda data, f, t, s: self._push(data.copy().reshape(-1)),
-        )
-        self._stream.start()
+        for attempt in range(3):
+            self._stream = sd.InputStream(
+                device=idx, channels=self._ch, samplerate=self._rate, dtype="float32",
+                blocksize=int(self._rate * CHUNK_S), callback=lambda data, f, t, s: self._push(data.copy().reshape(-1)),
+            )
+            try:
+                self._stream.start()
+                return
+            except sd.PortAudioError:
+                # Core Audio aygıt değişiminde (ör. Bluetooth kulaklık bağlanırken) geçici -9986 verebiliyor
+                self._stream.close()
+                if attempt == 2:
+                    raise
+                time.sleep(0.5)
+                sd._terminate()
+                sd._initialize()  # aygıt listesini tazeler; sıra numarası değişmiş olabilir
+                idx = next(i for i, d in enumerate(sd.query_devices())
+                           if "blackhole" in d["name"].lower() and d["max_input_channels"] > 0)

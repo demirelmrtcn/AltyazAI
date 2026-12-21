@@ -23,9 +23,12 @@ NO_AUDIO_S = 15  # bu kadar sn gerçek ses gelmezse uyar
 MAX_FAILS = 5  # ardışık parça hatasında oturumu durdur
 LIVE_TIMEOUT = 20  # canlı çeviri isteği zaman aşımı (sn)
 PENDING_MAX = 2  # işlenmeyi bekleyen parça sınırı; aşılırsa en eskiler atılır (gecikme birikmesin)
+SHORT_WORDS = 4  # bundan az kelimeli parça tek başına satır olmaz, sonrakiyle birleşir
+CARRY_MAX_WORDS = 40  # bekletilen metin bu kadar kelimeyi geçince beklemeden çevrilir
+CARRY_IDLE_S = 2.0  # bekletilen metin, yeni konuşma gelmezse bu kadar sn sonra tek başına çevrilir
 
 class Segmenter:
-    """Enerji tabanlı basit bölütleyici: feed() tamamlanan konuşma parçalarını döner."""
+    """Enerji tabanlı basit bölütleyici: feed() tamamlanan (ses, süre_sınırında_kesildi) parçalarını döner."""
 
     def __init__(self):
         self._rest = np.zeros(0, np.float32)
@@ -35,7 +38,7 @@ class Segmenter:
         self._voiced = 0
         self._pre: deque = deque(maxlen=PRE_FRAMES)
 
-    def feed(self, x: np.ndarray) -> list[np.ndarray]:
+    def feed(self, x: np.ndarray) -> list[tuple[np.ndarray, bool]]:
         x = np.concatenate([self._rest, x])
         n = len(x) // FRAME * FRAME
         self._rest = x[n:]
@@ -53,19 +56,46 @@ class Segmenter:
             self._silence = 0 if voiced else self._silence + 1
             if self._silence >= SIL_FRAMES or len(self._buf) >= MAX_FRAMES:
                 if self._voiced >= MIN_VOICED:
-                    out.append(np.concatenate(self._buf))
+                    out.append((np.concatenate(self._buf), self._silence < SIL_FRAMES))
                 self._buf, self._speech, self._silence, self._voiced = [], False, 0, 0
                 self._pre.clear()
         return out
 
 
-def drain(pending: deque, stop: threading.Event, handle) -> None:
-    """Bekleyen parçaları sırayla işler (en yeni PENDING_MAX parça tutulur)."""
+class Joiner:
+    """Cümle ortasında kesilen ya da çok kısa parçaları sonrakiyle birleştirir (tek kelimelik satır kalmasın)."""
+
+    def __init__(self):
+        self.text, self.since = "", 0.0
+
+    def push(self, en: str, cut: bool, now: float) -> str | None:
+        """Çevrilecek metni döner; parça bekletilecekse None."""
+        en = f"{self.text} {en}".strip()
+        if len(en.split()) < CARRY_MAX_WORDS and (cut or len(en.split()) < SHORT_WORDS):
+            # kesilen parçaya Whisper'ın koyduğu nokta cümleyi bölmesin
+            self.text, self.since = (en.rstrip(" .") if cut else en), now
+            return None
+        self.text = ""
+        return en
+
+    def flush(self, now: float) -> str | None:
+        if self.text and now - self.since >= CARRY_IDLE_S:
+            text, self.text = self.text, ""
+            return text
+        return None
+
+
+def drain(pending: deque, stop: threading.Event, handle, idle=None) -> None:
+    """Bekleyen parçaları sırayla işler (en yeni PENDING_MAX parça tutulur); boşta idle() çağrılır."""
     while not stop.is_set():
         try:
-            handle(pending.popleft())
+            item = pending.popleft()
         except IndexError:
+            if idle:
+                idle()
             time.sleep(0.05)
+            continue
+        handle(item)
 
 
 class LiveSession(QObject):
@@ -98,20 +128,25 @@ class LiveSession(QObject):
 
         try:
             seg, ctx, pending = Segmenter(), [], deque(maxlen=PENDING_MAX)
-            ready, fails = threading.Event(), [0]
+            ready, fails, joiner = threading.Event(), [0], Joiner()
 
-            def handle(audio):
+            def handle(item):
+                audio, cut = item
                 en = " ".join(s.text.strip() for s in transcribe(audio, self.cfg.whisper_model)).strip()
-                if is_hallucination(en):
+                if not is_hallucination(en):
+                    show(joiner.push(en, cut, time.monotonic()))
+
+            def show(en):
+                if not en:
                     return
                 tr = translate_one(en, self.cfg, ctx[-3:], timeout=LIVE_TIMEOUT)
                 ctx.append(tr)
                 if not self._stop.is_set():
                     self.text.emit(tr)
 
-            def safe(audio):
+            def safe(fn, *a):
                 try:
-                    handle(audio)
+                    fn(*a)
                     fails[0] = 0
                 except Exception as e:
                     fails[0] += 1
@@ -126,7 +161,8 @@ class LiveSession(QObject):
                     self.status.emit("Model yükleniyor...")
                     transcribe(np.zeros(RATE, np.float32), self.cfg.whisper_model)  # ısınma, modelin kullanılacağı thread'de
                     ready.set()
-                    drain(pending, self._stop, safe)
+                    drain(pending, self._stop, lambda item: safe(handle, item),
+                          lambda: safe(show, joiner.flush(time.monotonic())))
                 except Exception as e:
                     self.error.emit(str(e))
                     self._stop.set()
