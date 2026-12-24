@@ -617,6 +617,7 @@ class SummaryPage(QWidget):
     watch = Signal(float)
     retry = Signal()
     ask = Signal(str)
+    model_action = Signal()
     NARROW = 600  # bunun altında sol liste gizlenir, sağ bölmede adımlayıcı çıkar
 
     def __init__(self):
@@ -705,7 +706,16 @@ class SummaryPage(QWidget):
         ask_box.setContentsMargins(32, 0, 32, 18)
         ask_box.setSpacing(6)
         ask_box.addLayout(ask_row)
-        ask_box.addWidget(self.ask_note)
+        self.model_btn = QPushButton(objectName="pick")  # soru modeli eksikse indir / durdur
+        self.model_btn.setFixedHeight(32)
+        self.model_btn.setCursor(Qt.PointingHandCursor)
+        self.model_btn.clicked.connect(self.model_action)
+        self.model_btn.hide()
+        note_row = QHBoxLayout()
+        note_row.setSpacing(8)
+        note_row.addWidget(self.ask_note, 1)
+        note_row.addWidget(self.model_btn, 0, Qt.AlignRight)
+        ask_box.addLayout(note_row)
         cl.addLayout(ask_box)
 
         # görünüm 1: özet yok (başarısız / atlandı)
@@ -796,11 +806,13 @@ class SummaryPage(QWidget):
     def _sync_ask(self) -> None:
         self.ask_btn.setEnabled(self._ask_state == "" and bool(self.edit.text().strip()))
 
-    def set_ask(self, state: str, note: str = "") -> None:
+    def set_ask(self, state: str, note: str = "", action: str = "") -> None:
         """state: "" sorulabilir | "run" yanıt hazırlanıyor | "block" şimdi sorulamaz (note nedenini söyler)."""
         self._ask_state = state
         self.ask_note.setText(note)
         self.ask_note.setVisible(bool(note))
+        self.model_btn.setText(action)
+        self.model_btn.setVisible(bool(action))
         self._sync_ask()
 
     def _submit(self) -> None:

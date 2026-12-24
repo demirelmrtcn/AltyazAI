@@ -33,7 +33,7 @@ Pick your setup.
 <summary><b>🪟 Windows, no Python needed</b></summary>
 
 1. Download [`AltyazAI.exe`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI.exe) and double-click it. It is a single file with nothing to install.
-2. Install [Ollama](https://ollama.com) for the translation, then run `ollama pull gemma4:e4b`.
+2. Install [Ollama](https://ollama.com) for the translation. The app then offers to download the model (gemma4:e4b, about 9.5 GB): press "İndir".
 3. Have an NVIDIA card? Also download [`AltyazAI-CUDA.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-CUDA.zip) (541 MB) and unzip it next to the exe, so that a `cuda` folder sits beside `AltyazAI.exe`. The GPU is then used automatically. Without it, the app runs on the CPU, more slowly.
 
 The first run downloads the Whisper model, which can take a few minutes.
@@ -47,7 +47,7 @@ You need Apple Silicon (M1 or newer) and macOS 13+.
 
 1. Download [`AltyazAI-macOS.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-macOS.zip) (291 MB), open it and drag `AltyazAI.app` into Applications.
 2. The app is not notarized by Apple, so the first launch is blocked. Open it once, then go to System Settings → Privacy & Security and click **Open Anyway**.
-3. Install [Ollama](https://ollama.com) for the translation, then run `ollama pull gemma4:e4b`.
+3. Install [Ollama](https://ollama.com) for the translation. The app then offers to download the model (gemma4:e4b, about 9.5 GB): press "İndir".
 
 Transcription runs on the Apple GPU through MLX. The first run downloads the Whisper model, which can take a few minutes.
 
@@ -173,7 +173,7 @@ If any source fails, the others still run and the exit code is 1.
 - **What is skipped.** Videos shorter than 3 minutes and songs get no chapters or summary.
 - **If the summary fails.** The video is still delivered with its subtitles. Open "Videolarım" and press "Yeniden dene" to try the summary again.
 - **Turning it off.** Set "Bölüm ve özet çıkar" to "Kapalı" in the settings, or add `--ozetsiz` on the command line. A video skipped this way gets an "Özet çıkar" button in "Videolarım".
-- **Asking questions.** Each question is answered on its own; the model does not see earlier ones. Your questions and answers stay listed per video until you close the app. You can't ask while the subtitle queue, a summary or live mode is running. For videos longer than about 40 minutes, Ollama needs `ollama pull embeddinggemma` once; the Claude API does not.
+- **Asking questions.** Each question is answered on its own; the model does not see earlier ones. Your questions and answers stay listed per video until you close the app. You can't ask while the subtitle queue, a summary or live mode is running. For videos longer than about 40 minutes, Ollama needs one more model (embeddinggemma); the app offers it under the question box. The Claude API does not need it.
 - **Where the records are.** Each video has a small JSON record (summary, chapters, translated lines). "Kaydı sil" deletes only that record, never the video.
 
 | System | Library folder |
@@ -226,7 +226,13 @@ If the working and output folders are on different disks, a `.altyazai-*.part` f
 <details>
 <summary><b>📖 Choosing which terms stay in English</b></summary>
 
-Edit `src/altyazai/glossary.txt`, one term per line. Upper and lower case do not matter. The list is a set of examples: the translator is also told to leave other technical terms alone.
+In the app, open Settings and press "Sözlüğü düzenle" (Edit glossary). One entry per line; upper and lower case do not matter:
+
+- `C#` stays in English.
+- `workshop = atölye` is always translated that way.
+- A line that starts with `#` is a note.
+
+Your entries win over the built-in list (`src/altyazai/glossary.txt`) and apply to videos you process from then on. For longer videos the app also finds the terms that keep coming up and keeps them in English from start to finish.
 
 </details>
 
@@ -267,7 +273,7 @@ The cookies are only passed to yt-dlp. `cookies.txt` carries your login, so neve
 <details>
 <summary><b>The app says Ollama or the model is missing</b></summary>
 
-The app checks the translator before it starts. Make sure Ollama is running and the model is installed: `ollama pull gemma4:e4b`.
+The app checks the translator before it starts. Make sure Ollama is running. If the model is missing, press "İndir" on the main screen, or run `ollama pull gemma4:e4b`.
 
 </details>
 
@@ -306,6 +312,7 @@ Some players in exclusive full screen hide other windows. Use windowed or border
 src/altyazai/
   cli.py          command line entry point
   gui.py          PySide6 main window (home, settings, queue, drag and drop, summary retry, questions)
+  gui_setup.py    model download card and glossary page
   gui_summary.py  summary and "Videolarım" screens (chapter timeline, list, records)
   gui_player.py   in-app player (dual subtitles, line list, corrections)
   gui_theme.py    light/dark colours, icons, fonts
@@ -318,6 +325,8 @@ src/altyazai/
   library.py      one JSON record per video (summary, chapters, lines)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), song pass
   translate.py    translation (Ollama / Claude) and term protection
+  terms.py        recurring terms of one video, kept the same throughout
+  ollama.py       model check and download
   subtitles.py    srt/vtt read and write, line splitting, embedding into mkv
   live.py         live mode: audio -> speech segments -> translation
   capture.py      system audio capture (WASAPI / BlackHole)

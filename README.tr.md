@@ -33,7 +33,7 @@ Sana uyan kurulumu seç.
 <summary><b>🪟 Windows, Python gerekmez</b></summary>
 
 1. [`AltyazAI.exe`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI.exe) dosyasını indir ve çift tıkla. Tek dosyadır, kurulumu yoktur.
-2. Çeviri için [Ollama](https://ollama.com) kur, sonra `ollama pull gemma4:e4b` komutunu çalıştır.
+2. Çeviri için [Ollama](https://ollama.com) kur. Uygulama modeli (gemma4:e4b, yaklaşık 9,5 GB) indirmeyi önerir: "İndir"e bas.
 3. NVIDIA ekran kartın varsa [`AltyazAI-CUDA.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-CUDA.zip) dosyasını da indir (541 MB) ve exe'nin yanına aç; `AltyazAI.exe` ile aynı yerde bir `cuda` klasörü olmalı. GPU kendiliğinden kullanılır. Bu klasör yoksa uygulama CPU ile, daha yavaş çalışır.
 
 İlk çalıştırmada Whisper modeli indirilir; birkaç dakika sürebilir.
@@ -47,7 +47,7 @@ Apple Silicon (M1 ve üstü) ve macOS 13+ gerekir.
 
 1. [`AltyazAI-macOS.zip`](https://github.com/demirelmrtcn/AltyazAI/releases/latest/download/AltyazAI-macOS.zip) dosyasını indir (291 MB), aç ve `AltyazAI.app`'i Uygulamalar klasörüne sürükle.
 2. Uygulama Apple onaylı (notarized) olmadığı için ilk açılış engellenir. Bir kez açmayı dene, sonra Sistem Ayarları → Gizlilik ve Güvenlik'te **Yine de Aç**'a tıkla.
-3. Çeviri için [Ollama](https://ollama.com) kur, sonra `ollama pull gemma4:e4b` komutunu çalıştır.
+3. Çeviri için [Ollama](https://ollama.com) kur. Uygulama modeli (gemma4:e4b, yaklaşık 9,5 GB) indirmeyi önerir: "İndir"e bas.
 
 Ses çözümü MLX ile Apple GPU'sunda çalışır. İlk çalıştırmada Whisper modeli indirilir; birkaç dakika sürebilir.
 
@@ -157,7 +157,7 @@ Bir kaynak hata verirse diğerleri yine işlenir ve çıkış kodu 1 olur.
 - **Atlananlar.** 3 dakikadan kısa videolara ve şarkılara bölüm ya da özet çıkarılmaz.
 - **Özet başarısız olursa.** Video altyazısıyla yine teslim edilir. "Videolarım"ı aç ve özeti yeniden denemek için "Yeniden dene"ye bas.
 - **Kapatmak.** Ayarlar'da "Bölüm ve özet çıkar"ı "Kapalı" yap ya da komut satırında `--ozetsiz` ekle. Böyle atlanan videoda "Videolarım"da "Özet çıkar" düğmesi çıkar.
-- **Soru sormak.** Her soru ayrı yanıtlanır, model önceki soruları görmez. Soruların ve yanıtların, programı kapatana kadar her videoda listelenir. Altyazı kuyruğu, özet ya da canlı mod çalışırken soru sorulamaz. Yaklaşık 40 dakikadan uzun videolarda Ollama için bir kez `ollama pull embeddinggemma` çalıştır; Claude API'de gerekmez.
+- **Soru sormak.** Her soru ayrı yanıtlanır, model önceki soruları görmez. Soruların ve yanıtların, programı kapatana kadar her videoda listelenir. Altyazı kuyruğu, özet ya da canlı mod çalışırken soru sorulamaz. Yaklaşık 40 dakikadan uzun videolarda Ollama'ya bir model daha gerekir (embeddinggemma); uygulama bunu soru kutusunun altında önerir. Claude API'de gerekmez.
 - **Kayıtlar nerede.** Her video için küçük bir JSON kaydı tutulur (özet, bölümler, çevrilen satırlar). "Kaydı sil" yalnız o kaydı siler, videoyu hiç silmez.
 
 | Sistem | Kütüphane klasörü |
@@ -210,7 +210,13 @@ Klasör iş başarıyla bitince silinir; 7 günden eski kalıntılar bir sonraki
 <details>
 <summary><b>📖 Hangi terimler İngilizce kalsın</b></summary>
 
-`src/altyazai/glossary.txt` dosyasını düzenle; her satıra bir terim. Büyük/küçük harf fark etmez. Liste örnek niteliğindedir: çevirmene diğer teknik terimleri de olduğu gibi bırakması söylenir.
+Uygulamada Ayarlar'ı aç, "Sözlüğü düzenle"ye bas. Her satıra bir kayıt yaz; büyük/küçük harf fark etmez:
+
+- `C#` İngilizce kalır.
+- `workshop = atölye` hep öyle çevrilir.
+- `#` ile başlayan satır nottur.
+
+Senin kayıtların hazır listeden (`src/altyazai/glossary.txt`) önce gelir ve bundan sonra işlenen videolarda geçerli olur. Uygulama uzun videolarda sık geçen terimleri de kendisi bulur ve baştan sona İngilizce bırakır.
 
 </details>
 
@@ -251,7 +257,7 @@ Uygulamaya YouTube oturumunun çerezlerini ver:
 <details>
 <summary><b>Uygulama Ollama'nın ya da modelin eksik olduğunu söylüyor</b></summary>
 
-Uygulama işe başlamadan çeviriyi denetler. Ollama'nın çalıştığından ve modelin kurulu olduğundan emin ol: `ollama pull gemma4:e4b`.
+Uygulama işe başlamadan çeviriyi denetler. Ollama'nın çalıştığından emin ol. Model eksikse ana ekranda "İndir"e bas ya da `ollama pull gemma4:e4b` komutunu çalıştır.
 
 </details>
 
@@ -290,6 +296,7 @@ Bazı oynatıcılar tam ekranda diğer pencereleri gizler. Pencereli ya da kenar
 src/altyazai/
   cli.py          komut satırı girişi
   gui.py          PySide6 ana pencere (ana ekran, ayarlar, kuyruk, sürükle-bırak, özeti yeniden deneme, soru)
+  gui_setup.py    model indirme kartı ve sözlük sayfası
   gui_summary.py  özet ve "Videolarım" ekranları (bölüm zaman çizgisi, liste, kayıtlar)
   gui_player.py   uygulama içi oynatıcı (çift altyazı, satır listesi, düzeltme)
   gui_theme.py    açık/koyu tema renkleri, simgeler, yazı tipleri
@@ -302,6 +309,8 @@ src/altyazai/
   library.py      her video için bir JSON kaydı (özet, bölümler, satırlar)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), şarkı geçişi
   translate.py    çeviri (Ollama / Claude) ve terim koruma
+  terms.py        videoda sık geçen terimler, baştan sona aynı kalır
+  ollama.py       model denetimi ve indirme
   subtitles.py    srt/vtt okuma-yazma, satır bölme, mkv'ye gömme
   live.py         canlı mod: ses -> konuşma bölütleme -> çeviri
   capture.py      sistem sesi yakalama (WASAPI / BlackHole)

@@ -187,6 +187,9 @@ QSlider::handle:horizontal:focus {{ border: 2px solid {t['text']}; }}
 QPlainTextEdit {{ border-radius: 10px; border: 1px solid {t['border']}; padding: 4px; background: {t['surface']}; color: {t['text']};
     selection-background-color: {t['bar']}; selection-color: {t['primary_text']}; }}
 QPlainTextEdit:focus {{ border: 1px solid {t['focus']}; }}
+#cardTitle {{ font-weight: 600; }}
+#errorText {{ color: {t['error']}; font-size: 13px; }}
+#glossEdit {{ font-family: 'JetBrains Mono'; font-size: 13px; }}
 #edSource {{ background: {t['bg']}; color: {t['muted']}; }}
 QComboBox::drop-down {{ border: 0; width: 24px; }}
 QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}

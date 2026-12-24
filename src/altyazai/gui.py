@@ -3,12 +3,14 @@ import html
 import os
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QSize, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
+from PySide6.QtCore import QPoint, QRect, QSize, QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
     QLineEdit, QMainWindow, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
@@ -17,6 +19,7 @@ from PySide6.QtWidgets import (
 from . import gui_theme as theme
 from . import library
 from .config import Config
+from .gui_setup import EMBED_MODEL, GlossaryPage, SetupCard
 from .gui_summary import MEDIA_EXTS, LibraryPage, MiniTimeline, SummaryPage, Timeline, clean, retryable, video_exists
 from .gui_widgets import DropOverlay, FocusRing, ProgressBlock, QueueList, Segmented
 from .live import LiveSession
@@ -27,21 +30,35 @@ MAIN_SIZE, SETTINGS_SIZE, PAGE_SIZE = (720, 480), (720, 660), (720, 617)  # PAGE
 SUMMARY_SIZE = (960, 720)  # özetin ilk boyutu (ekrana göre kısılır)
 PLAYER_SIZE = (1080, 720)
 RETRY_CLOSE_WAIT = 60  # sn: kapanırken özet denemesinin kendiliğinden bitmesi için azami bekleme
-PAGE_MAIN, PAGE_SETTINGS, PAGE_SUMMARY, PAGE_LIBRARY, PAGE_PLAYER = range(5)
+PAGE_MAIN, PAGE_SETTINGS, PAGE_SUMMARY, PAGE_LIBRARY, PAGE_GLOSSARY, PAGE_PLAYER = range(6)  # oynatıcı sonradan eklenir: en sonda
+OLLAMA_URL = "https://ollama.com/download"
 STEP_TITLES = ("Video indiriliyor", "Yazıya dökülüyor", "Türkçeye çevriliyor", "Altyazı gömülüyor")
 
 
-def open_folder(path: str) -> None:
-    """Klasörü ya da dosyayı sistemin programında açar. Bizim Qt ayarlarımız (paketli sürümde QT_PLUGIN_PATH) açılan programa
-    geçmez: VLC gibi Qt kullananlar "could not find or load the Qt platform plugin" hatasıyla açılmıyordu."""
+@contextmanager
+def _clean_env():
+    """Bizim Qt ayarlarımız (paketli sürümde QT_PLUGIN_PATH) açılan programa geçmez: VLC gibi Qt kullananlar
+    "could not find or load the Qt platform plugin" hatasıyla açılmıyordu."""
     ours = {k: os.environ.pop(k) for k in list(os.environ) if k.upper().startswith(("QT_", "QML"))}
     try:
+        yield
+    finally:
+        os.environ.update(ours)
+
+
+def open_folder(path: str) -> None:
+    """Klasörü ya da dosyayı sistemin programında açar."""
+    with _clean_env():
         if sys.platform == "win32":
             os.startfile(path)
         else:
             subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", path])
-    finally:
-        os.environ.update(ours)
+
+
+def open_url(url: str) -> None:
+    """Bağlantıyı sistemin tarayıcısında açar."""
+    with _clean_env():
+        QDesktopServices.openUrl(QUrl(url))
 
 
 def step_of(frac: float) -> int:
@@ -88,6 +105,17 @@ def is_local(source: str) -> bool:
         return bool(pipeline.is_local(source))
     except Exception:
         return False
+
+
+@dataclass(eq=False)
+class Pull:
+    """Süren model indirmesi."""
+    model: str
+    url: str
+    cancel: threading.Event
+    thread: threading.Thread | None = None
+    status: str = "Başlatılıyor…"
+    frac: float | None = None
 
 
 @dataclass(eq=False)
@@ -275,6 +303,11 @@ def _column(*items) -> QVBoxLayout:
 
 
 class MainWindow(QMainWindow):
+    # arka plan iş parçacıklarından (Python thread) arayüze
+    _checked = Signal(int, str)  # denetim sırası, "ok" | "no_server" | "no_model"
+    _pull_progress = Signal(object, str, object)  # Pull, durum metni, kesir ya da None
+    _pull_ended = Signal(object, str)  # Pull, hata metni (boş: hata yok)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("AltyazAI")
@@ -308,6 +341,15 @@ class MainWindow(QMainWindow):
         self._prog_on = False  # ilerleme / bitti bloğu görünür mü
         self.cur: Job | None = None
         self._closing = False
+        self._setup = ""  # kurulum kartı: "" | "no_server" | "no_model"
+        self._setup_note = ""  # duran / başarısız indirmenin notu
+        self._check_gen = 0  # eski denetimin geç gelen sonucu yok sayılır
+        self._pull: Pull | None = None
+        self._embed_need = False  # soru kutusunda embeddinggemma indirme düğmesi
+        self._embed_note = ""
+        self._checked.connect(self._on_checked)
+        self._pull_progress.connect(self._on_pull_progress)
+        self._pull_ended.connect(self._on_pull_ended)
         self._fail_msg = ""  # kuyruk durduğunda gösterilecek son hata (tam metin)
         self._last_path = ""  # son biten işin çıktı yolu
         self._drop_ok = False
@@ -319,6 +361,9 @@ class MainWindow(QMainWindow):
         self.sum_page, self.lib_page = SummaryPage(), LibraryPage()
         self.stack.addWidget(self.sum_page)
         self.stack.addWidget(self.lib_page)
+        self.gloss_page = GlossaryPage()
+        self.gloss_page.done.connect(lambda: self._show_page(PAGE_SETTINGS))
+        self.stack.addWidget(self.gloss_page)
         self._wire_pages()
         root = QWidget(objectName="root")
         root.setFocusPolicy(Qt.ClickFocus)
@@ -329,6 +374,7 @@ class MainWindow(QMainWindow):
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.cfg.theme == "system" and self._apply_theme())
         self._apply_theme()
         self._show_page(0)
+        self._check_setup()
 
     # ---------- tema ----------
     def _is_dark(self) -> bool:
@@ -348,6 +394,7 @@ class MainWindow(QMainWindow):
         self.gear_btn.setIcon(theme.icon("gear", t["muted"]))
         for b, name in ((self.back_btn, "chevron-left"), (self.lib_btn, "library"), (self.sum_page.back_btn, "chevron-left"),
                         (self.lib_page.back_btn, "chevron-left"), (self.sum_page.detail.prev, "chevron-left"),
+                        (self.gloss_page.back_btn, "chevron-left"),
                         (self.sum_page.detail.next, "chevron-right")):
             b.setIcon(theme.icon(name, t["muted"]))
         theme.CUR["t"] = t
@@ -360,6 +407,7 @@ class MainWindow(QMainWindow):
         r, g, b, a = t["shadow"]
         self.shadow.setColor(QColor(r, g, b, a))
         self.prog.set_colors(t)
+        self.setup_card.set_colors(t)
         self.drop.set_colors(t)
         segs = [self.seg, self.provider, self.theme_seg, self.insights_seg]
         if self.player_page:
@@ -449,6 +497,11 @@ class MainWindow(QMainWindow):
         self.qlist.retry.connect(self._retry_job)
         self.qlist.summary.connect(lambda job: self._open_rec(job.summary_id, PAGE_MAIN))
         self._refresh_meta()
+        self.setup_card = SetupCard()
+        self.setup_card.download.connect(lambda: self._start_pull(self.cfg.ollama_model))
+        self.setup_card.stop.connect(self._stop_pull)
+        self.setup_card.open_site.connect(lambda: open_url(OLLAMA_URL))
+        self.setup_card.recheck.connect(self._recheck)
 
         col = QVBoxLayout()
         col.setSpacing(22)
@@ -460,6 +513,7 @@ class MainWindow(QMainWindow):
         col.addWidget(self.meta)
         col.addWidget(self.prog)
         col.addWidget(self.qlist)
+        col.addWidget(self.setup_card)
         body = QVBoxLayout()
         body.setContentsMargins(56, 0, 56, 50)
         body.addStretch(1)
@@ -504,11 +558,11 @@ class MainWindow(QMainWindow):
         self.meta.setVisible(dl and not busy and (not self._prog_on or bool(self._fail_msg)))
         self.prog.setVisible(dl and self._prog_on)
         done, fail = self.q.counts()
-        self.qlist.setVisible(dl and (len(self.q.jobs) > 1 or fail > 0))
+        self.qlist.setVisible(dl and (len(self.q.jobs) > 1 or fail > 0 or bool(self._held() and self.q.next_waiting())))
         self._fit()
 
     def _col_widgets(self):
-        return [self.seg, self.h1, self.card_dl, self.card_live, self.busy_lbl, self.meta, self.prog, self.qlist]
+        return [self.seg, self.h1, self.card_dl, self.card_live, self.busy_lbl, self.meta, self.prog, self.qlist, self.setup_card]
 
     def _fit(self):
         """Ana ekran liste/ek satırla uzayabilir: en küçük yükseklik içeriğe göre (en az MAIN_SIZE); sığmıyorsa pencere büyür."""
@@ -524,8 +578,11 @@ class MainWindow(QMainWindow):
     def _show_page(self, i: int):
         if self.stack.currentIndex() == PAGE_PLAYER and i != PAGE_PLAYER and not self.player_page.leave():
             return
+        prev = self.stack.currentIndex()
+        if prev == PAGE_GLOSSARY and i != PAGE_GLOSSARY and not self.gloss_page.confirm_discard():
+            return
         self.stack.setCurrentIndex(i)
-        w, h = {PAGE_MAIN: MAIN_SIZE, PAGE_SETTINGS: SETTINGS_SIZE}.get(i, PAGE_SIZE)
+        w, h = {PAGE_MAIN: MAIN_SIZE, PAGE_SETTINGS: SETTINGS_SIZE, PAGE_GLOSSARY: SETTINGS_SIZE}.get(i, PAGE_SIZE)
         self.setMinimumSize(w, h)
         big = {PAGE_SUMMARY: SUMMARY_SIZE, PAGE_PLAYER: PLAYER_SIZE}.get(i)
         if big:  # özet ve oynatıcı daha ferah açılır, ama ekrana sığar (en küçük boyutun altına inmez)
@@ -540,8 +597,10 @@ class MainWindow(QMainWindow):
             self._sync_segment()
             self.url.setFocus()
         else:
-            if i == PAGE_SETTINGS:
+            if i == PAGE_SETTINGS and prev != PAGE_GLOSSARY:  # sözlükten dönüşte yarım kalan ayarlar korunur
                 self._load_settings()
+            elif i == PAGE_GLOSSARY:
+                self.gloss_page.load()
             elif i == PAGE_LIBRARY:
                 self._load_library()
             (self.player_page if i == PAGE_PLAYER else self.centralWidget()).setFocus()
@@ -592,10 +651,20 @@ class MainWindow(QMainWindow):
             r.setContentsMargins(0, 0, 0, 0)
             return box
 
-        left = _column(QLabel("Çeviri", objectName="h2"), self.provider, _field("Ollama modeli", self.ollama_model),
+        gloss = QPushButton("Sözlüğü düzenle", objectName="rowBtn")
+        gloss.setFixedHeight(24)
+        gloss.setCursor(Qt.PointingHandCursor)
+        gloss.clicked.connect(lambda: self._show_page(PAGE_GLOSSARY))
+        tr_head = QHBoxLayout()
+        tr_head.addWidget(QLabel("Çeviri", objectName="h2"))
+        tr_head.addStretch()
+        tr_head.addWidget(gloss)
+        left = _column(tr_head, self.provider, _field("Ollama modeli", self.ollama_model),
                        _field("Claude modeli", self.claude_model), _field("API anahtarı", self.api_key),
                        _field("Bölüm ve özet çıkar", self.insights_seg), 10, QLabel("Görünüm", objectName="h2"), self.theme_seg)
-        right = _column(QLabel("Ses ve kayıt", objectName="h2"), _field("Whisper modeli", self.whisper),
+        rec_head = QLabel("Ses ve kayıt", objectName="h2")
+        rec_head.setFixedHeight(gloss.height())  # iki sütunun başlığı aynı hizada
+        right = _column(rec_head, _field("Whisper modeli", self.whisper),
                         _field("Kayıt yeri", row(self.out_edit, out_pick)),
                         10, QLabel("YouTube erişimi", objectName="h2"), _field("Tarayıcı çerezleri", self.cookies),
                         _field("Çerez dosyası", row(self.cookie_file, file_pick)), hint)
@@ -660,6 +729,7 @@ class MainWindow(QMainWindow):
             return self._error(f"Ayarlar kaydedilemedi: {e}")
         self._apply_theme()
         self._refresh_meta()
+        self._settings_changed()
         self._show_page(0)
 
     def _error(self, msg: str):
@@ -684,6 +754,143 @@ class MainWindow(QMainWindow):
         if d:
             self.cfg = replace(self.cfg, out_dir=d)
             self._refresh_meta()
+
+    # ---------- model kurulumu (Ollama) ----------
+    def _check_setup(self):
+        """Ollama ve çeviri modeli arka planda denetlenir (ollama.status birkaç saniye bekleyebilir)."""
+        self._check_gen += 1
+        if self.cfg.provider != "ollama":
+            self._setup = ""
+            return self._render_setup()
+        gen, cfg = self._check_gen, self.cfg
+
+        def work():
+            try:
+                from . import ollama
+
+                res = ollama.status(cfg, cfg.ollama_model)
+            except Exception:  # denetlenemedi: kart çıkmaz, iş sırasındaki hata zaten söyler
+                res = "ok"
+            try:
+                self._checked.emit(gen, res)
+            except RuntimeError:  # pencere bu arada yok edildi
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_checked(self, gen: int, res: str):
+        if gen != self._check_gen or self._closing:
+            return
+        self._setup = "" if res == "ok" else res
+        if not self._setup:
+            self._setup_note = ""
+        self._render_setup()
+
+    def _recheck(self):
+        self.setup_card.show_no_server(checking=True)
+        self._check_setup()
+
+    def _render_setup(self):
+        p = self._pull
+        if self.cfg.provider != "ollama":
+            self.setup_card.hide()
+        elif p:
+            waits = "Sıradaki videolar indirme bitince başlar." if self._held() and self.q.next_waiting() else ""
+            self.setup_card.show_pull(p.model, p.status, p.frac, waits, p.cancel.is_set())
+        elif self._setup == "no_model":
+            self.setup_card.show_missing(self.cfg.ollama_model, self._setup_note)
+        elif self._setup == "no_server":
+            self.setup_card.show_no_server()
+        else:
+            self.setup_card.hide()
+        self._fit()
+
+    def _held(self) -> bool:
+        """Kuyruk, süren çeviri modeli indirmesini bekliyor mu (başarısız olmasın)."""
+        p = self._pull
+        return bool(p) and self.cfg.provider == "ollama" and p.model == self.cfg.ollama_model
+
+    def _settings_changed(self):
+        p = self._pull
+        if p and (self.cfg.provider != "ollama" or p.url != self.cfg.ollama_url
+                  or p.model not in (self.cfg.ollama_model, EMBED_MODEL)):
+            p.cancel.set()  # artık istenmeyen indirme (Ollama indirilen kısmı saklar)
+            self._pull = None
+        self._setup_note = self._embed_note = ""
+        if not self._pull or self._pull.model == EMBED_MODEL:
+            self._setup = ""
+        self._check_setup()
+        self._render_setup()
+        self._sync_ask()
+        self._refresh_list()
+        self._pump()
+
+    def _start_pull(self, model: str):
+        if self._pull or self._closing or self.cfg.provider != "ollama":
+            return
+        self._pull = p = Pull(model, self.cfg.ollama_url, threading.Event())
+        cfg = self.cfg
+        if model == EMBED_MODEL:
+            self._embed_note = ""
+        else:
+            self._setup_note = ""
+
+        def emit(signal, *args):
+            try:
+                signal.emit(p, *args)
+            except RuntimeError:  # pencere bu arada yok edildi
+                pass
+
+        def work():
+            err = ""
+            try:
+                from . import ollama
+
+                ollama.pull(cfg, model, lambda s, f: emit(self._pull_progress, s, f), p.cancel.is_set)
+            except Exception as e:
+                err = (str(e) or type(e).__name__)[:300]
+            emit(self._pull_ended, err)
+
+        p.thread = threading.Thread(target=work, daemon=True)
+        p.thread.start()
+        self._render_setup()
+        self._sync_ask()
+        self._refresh_list()
+
+    def _stop_pull(self):
+        if self._pull:
+            self._pull.cancel.set()
+            self._render_setup()
+            self._sync_ask()
+
+    def _on_pull_progress(self, p: Pull, status: str, frac: float | None):
+        if p is not self._pull:
+            return
+        p.status, p.frac = status, frac
+        self._render_setup()
+        if p.model == EMBED_MODEL:
+            self._sync_ask()
+
+    def _on_pull_ended(self, p: Pull, err: str):
+        if p is not self._pull:
+            return
+        self._pull = None
+        stopped = p.cancel.is_set()
+        note = ("Durduruldu. Sonraki sefer kaldığı yerden sürer." if stopped else
+                f"İndirilemedi: {err}" if err else "")
+        if p.model == EMBED_MODEL:
+            self._embed_need = bool(note)
+            self._embed_note = note or "Soru modeli indirildi. Soruyu yeniden sorabilirsin."
+        else:
+            self._setup_note = note
+            if not note:
+                self._setup = ""
+        if note:  # durum değişmiş olabilir (ör. Ollama kapandı); not korunur
+            self._check_setup()
+        self._render_setup()
+        self._sync_ask()
+        self._refresh_list()
+        self._pump()  # indirme bitti, durdu ya da olmadı: bekleyen işler başlar (olmadıysa olağan hatayı verir)
 
     # ---------- giriş: bağlantı / dosya ----------
     def _sync_btn_text(self):
@@ -725,7 +932,7 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, ev):
         # Geçersizde de enter kabul edilir (dragLeave garantisi için); bırakma dragMove'da reddedilir.
         # Dosya denetimi yalnız burada; dragMove sonucu kullanır.
-        if self.stack.currentIndex() == PAGE_SETTINGS or self.seg.index():  # ayarlarda yarım kalan düzenleme olabilir
+        if self.stack.currentIndex() in (PAGE_SETTINGS, PAGE_GLOSSARY) or self.seg.index():  # ayarlarda yarım kalan düzenleme olabilir
             return
         files = self._dropped(ev)
         self._drop_ok = bool(files)
@@ -795,6 +1002,8 @@ class MainWindow(QMainWindow):
     def _refresh_list(self):
         self.qlist.set_jobs(self.q.jobs)
         self._sync_segment()
+        if self._pull:  # karttaki "sıradakiler bekliyor" notu
+            self._render_setup()
 
     def _remove_job(self, job: Job):
         self.q.remove(job)
@@ -811,6 +1020,8 @@ class MainWindow(QMainWindow):
         """Sıradaki bekleyen işi başlatır (tek seferde bir iş; ayarlar şimdi okunur)."""
         job = self.q.next_waiting()
         if self.worker or self.retrier or self.asker or self.writer or not job or self._closing:  # özet denemesi, soru (aynı model) ya da videoya yazma sürerken kuyruk bekler
+            return
+        if self._held():  # model iniyor
             return
         job.state, self.cur = "run", job
         self._fail_msg = ""
@@ -850,6 +1061,7 @@ class MainWindow(QMainWindow):
 
     def _job_failed(self, msg: str):
         self.cur.state, self.cur.error = "fail", msg
+        self._check_setup()  # neden eksik kurulumsa kart çıkar
 
     def _worker_finished(self):
         """İş parçacığı gerçekten bitti (sinyaller sıralı geldi): sıradakine geç ya da özeti göster."""
@@ -860,7 +1072,7 @@ class MainWindow(QMainWindow):
         self._refresh_list()
         self._sync_retry()
         self._sync_ask()
-        if self.q.next_waiting():
+        if self.q.next_waiting() and not self._held():
             return self._pump()
         self._show_summary()
 
@@ -897,6 +1109,7 @@ class MainWindow(QMainWindow):
         sp.watch.connect(lambda t: self._open_video(sp.rec, t))
         sp.retry.connect(lambda: self._start_retry(sp.rec["id"]))
         sp.ask.connect(self._start_ask)
+        sp.model_action.connect(lambda: self._stop_pull() if self._pull else self._start_pull(EMBED_MODEL))
         lp.back.connect(lambda: self._show_page(PAGE_MAIN))
         lp.add_video.connect(lambda: self._show_page(PAGE_MAIN))
         lp.open_summary.connect(self._open_from_library)
@@ -1052,7 +1265,16 @@ class MainWindow(QMainWindow):
             state, note = "block", "Canlı altyazı açıkken soru sorulamaz."
         else:
             state, note = "", ""
-        self.sum_page.set_ask(state, note)
+        action, p = "", self._pull
+        if self.cfg.provider == "ollama":
+            if p and p.model == EMBED_MODEL:
+                pct = "" if p.frac is None else f" %{int(p.frac * 100)}"
+                action, note = "Durdur", note or f"Soru modeli indiriliyor…{pct}"
+            elif self._embed_need and not p:
+                action, note = "Soru modelini indir", note or self._embed_note
+            else:
+                note = note or self._embed_note
+        self.sum_page.set_ask(state, note, action)
 
     def _start_ask(self, question: str):
         rid = (self.sum_page.rec or {}).get("id")
@@ -1075,6 +1297,12 @@ class MainWindow(QMainWindow):
         self.asker.wait()
         kind, val = self._ask_res or ("err", "Yanıt alınamadı.")
         rid, self.asker, self._ask_res = self._ask_id, None, None
+        self._embed_note = ""
+        self._embed_need = kind == "err" and self.cfg.provider == "ollama" and f"ollama pull {EMBED_MODEL}" in val
+        if self._embed_need:  # terminal komutu yerine tek tık
+            val = f"Uzun videolarda soru sormak için {EMBED_MODEL} modeli gerekiyor. Aşağıdan bir kez indirmen yeter."
+        elif kind == "err":
+            self._check_setup()
         self.sum_page.answered(rid, kind, val)
         self._sync_ask()
         self._sync_retry()
@@ -1103,6 +1331,7 @@ class MainWindow(QMainWindow):
             self._retry_err.pop(rid, None)
         else:
             self._retry_err[rid] = val
+            self._check_setup()
         if self.sum_page.rec and self.sum_page.rec["id"] == rid and (r := clean(library.load(rid) or {})):
             self._load_summary(r)
         if self.stack.currentIndex() == PAGE_LIBRARY:
@@ -1141,11 +1370,14 @@ class MainWindow(QMainWindow):
         self._sync_ask()
 
     def _live_error(self, msg: str):
+        self._check_setup()
         self._error(f"Canlı altyazı durdu:\n{msg}")
 
 
     def closeEvent(self, e):
         if self.player_page and not self.player_page.confirm_discard():
+            return e.ignore()
+        if not self.gloss_page.confirm_discard():
             return e.ignore()
         if self.worker or self.expander or self.retrier or self.writer or self.q.next_waiting() or self._expand_q:
             self._closing = True  # soru açıkken yeni iş/inceleme başlamasın
@@ -1171,6 +1403,10 @@ class MainWindow(QMainWindow):
                 return e.ignore()
         self._closing = True  # kuyruktaki geç olaylar yeni iş başlatmasın
         self._expand_q.clear()
+        if p := self._pull:  # indirme işbirliğiyle durur; takılırsa daemon iş parçacığı programla birlikte biter
+            self._pull = None
+            p.cancel.set()
+            p.thread.join(2)
         if self.player_page:
             self.player_page.release()
         if self.writer:  # ffmpeg videoyu yazıyor: asla sonlandırma, bitmesini bekle

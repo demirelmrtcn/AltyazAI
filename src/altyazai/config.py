@@ -40,6 +40,27 @@ def library_dir() -> Path:
     return base / "AltyazAI" / "kutuphane"
 
 
+def user_glossary_path() -> Path:
+    """Kişisel sözlük: satır başına `terim` (İngilizce kalır) ya da `terim = karşılık`; # ile başlayan satır nottur."""
+    return config_dir() / "sozluk.txt"
+
+
+def read_user_glossary() -> str:
+    """Dosya yoksa "". Okunamayan dosyada hata verir (boş sanılıp üstüne yazılmasın)."""
+    try:
+        return user_glossary_path().read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return ""
+
+
+def write_user_glossary(text: str) -> None:
+    p = user_glossary_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, p)  # atomik
+
+
 @dataclass
 class Config:
     provider: str = "ollama"  # "ollama" | "anthropic"

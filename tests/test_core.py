@@ -2,9 +2,16 @@ import random
 import re
 import subprocess
 
+import pytest
+
 from altyazai import translate as T
 from altyazai.config import Config, cache_dir
 from altyazai.subtitles import Segment, embed, ffmpeg_exe, fix_timing, merge_sentences, parse_vtt, read_srt, split_all, split_segment, write_srt
+
+
+@pytest.fixture(autouse=True)
+def no_user_glossary(monkeypatch):
+    monkeypatch.setattr(T, "read_user_glossary", lambda: "")  # gerçek kişisel sözlük okunmasın
 
 
 def test_srt_roundtrip(tmp_path):
@@ -274,3 +281,7 @@ def test_think_falls_back_when_model_cannot_think(monkeypatch):
         return io.BytesIO(b'{"message": {"content": "tamam"}}')
     monkeypatch.setattr(T.urllib.request, "urlopen", urlopen)
     assert T._call("s", "u", Config(provider="ollama"), think=True) == "tamam" and sent == [True, False]
+
+
+def test_glossary_hash_only_comments_whole_lines():
+    assert T.parse_glossary("# not\n  # not\nC#\nF# = F diyez\n\n=x") == {"C#": "C#", "F#": "F diyez"}

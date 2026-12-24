@@ -1,7 +1,9 @@
 """Arayüz testleri: sahte pipeline, offscreen Qt, gerçek ayar dosyasına/ağa dokunmaz."""
 import os
+import sys
 import threading
 import time
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +15,7 @@ from PySide6.QtCore import QMimeData, QPoint, QTimer, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
+import altyazai  # noqa: E402
 from altyazai import config, gui, library, pipeline  # noqa: E402
 from altyazai import gui_widgets  # noqa: E402
 from altyazai.gui_widgets import ElidedLabel  # noqa: E402
@@ -77,9 +80,18 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
     monkeypatch.setattr(gui.MainWindow, "_error", lambda self, msg: dialogs.errors.append(msg))
     monkeypatch.setattr(gui, "open_folder", lambda path: None)  # testte gerçek program (VLC, Gezgin) açılmasın
+    monkeypatch.setattr(gui, "open_url", lambda url: None)  # ... tarayıcı da
+    ollama = types.ModuleType("altyazai.ollama")  # gerçek Ollama'ya sorulmasın, indirme başlamasın
+    ollama.status = lambda cfg, model: "ok"
+    ollama.pull = lambda cfg, model, on_progress, cancelled: None
+    monkeypatch.setitem(sys.modules, "altyazai.ollama", ollama)
+    monkeypatch.setattr(altyazai, "ollama", ollama, raising=False)
+    store = {"text": ""}
+    monkeypatch.setattr(config, "read_user_glossary", lambda: store["text"], raising=False)
+    monkeypatch.setattr(config, "write_user_glossary", lambda text: store.update(text=text), raising=False)
     win = gui.MainWindow()
     win.show()
-    yield SimpleNamespace(win=win, fake=fake, dialogs=dialogs, app=app, tmp=tmp_path)
+    yield SimpleNamespace(win=win, fake=fake, dialogs=dialogs, app=app, tmp=tmp_path, ollama=ollama, gloss=store)
     if fake.gate:
         fake.gate.set()
     dialogs.answer = QMessageBox.Yes

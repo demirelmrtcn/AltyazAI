@@ -1,6 +1,6 @@
 [project]
 name = "altyazai"
-version = "0.4.0"
+version = "0.5.0"
 description = "İngilizce videolara Türkçe altyazı: link ile indir ya da canlı izle. Teknik terimler İngilizce kalır."
 readme = "README.md"
 license = "MIT"

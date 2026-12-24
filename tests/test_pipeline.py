@@ -1,6 +1,7 @@
 """Boru hattı: kaynak çözme, ön kontrol, yerel dosya, kaldığı yerden devam. Ağ ve model yok (monkeypatch)."""
 import os
 import time
+import urllib.request
 import urllib.error
 
 import pytest
@@ -30,6 +31,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(P, "cache_dir", lambda: cache)
     monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")  # gerçek kütüphaneye yazılmasın
     monkeypatch.setattr(P, "preflight", lambda cfg: None)
+    monkeypatch.setattr(T, "read_user_glossary", lambda: "")  # gerçek kişisel sözlük okunmasın
     c = Calls()
 
     def fake_download(url, d, progress, cfg):
@@ -143,7 +145,7 @@ def _tags(monkeypatch, names=None, error=None):
             raise error
         return io.BytesIO(json.dumps({"models": [{"name": n} for n in names]}).encode())
 
-    monkeypatch.setattr(P.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
 
 
 def test_preflight_ollama(monkeypatch):
@@ -164,7 +166,7 @@ def test_preflight_ollama(monkeypatch):
 
 def test_preflight_anthropic(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr(P.urllib.request, "urlopen", lambda *a, **k: pytest.fail("ağ isteği atılmamalı"))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("ağ isteği atılmamalı"))
     with pytest.raises(RuntimeError, match="API anahtarı"):
         P.preflight(Config(provider="anthropic"))
     P.preflight(Config(provider="anthropic", anthropic_api_key="k"))
@@ -511,3 +513,25 @@ def test_format_prefers_non_av1_at_same_resolution():
     assert _pick([av1, v("big", 2160, "vp9", 11), *audio]) == ["av1", "en"]  # 1080 sınırı
     premium = v("premium", 1080, "av01.0.09M.08", 9) | {"source_preference": 99}
     assert _pick([av1, vp9, premium, *audio]) == ["vp9", "en"]  # YouTube "1080p Premium" AV1 (gerçek videoda görüldü)
+
+
+def test_terms_saved_and_glossary_change_retranslates(env, monkeypatch, tmp_path):
+    def boom(*a):
+        raise RuntimeError("gömülemedi")
+
+    asked = []
+    monkeypatch.setattr(P.terms, "extract", lambda texts, cfg, progress=None: asked.append(1) or {"Line": "Line"})
+    real = P.embed
+    monkeypatch.setattr(P, "embed", boom)
+    with pytest.raises(RuntimeError):
+        P.run("https://x/v", env.cfg, quiet)
+    n = len(env.chunks)
+    with pytest.raises(RuntimeError):
+        P.run("https://x/v", env.cfg, quiet)  # aynı sözlük: ne liste ne çeviri yenilenir
+    assert asked == [1] and len(env.chunks) == n
+    monkeypatch.setattr(T, "read_user_glossary", lambda: "Line = satır")
+    monkeypatch.setattr(P, "embed", real)
+    env.chunks.clear()
+    P.run("https://x/v", env.cfg, quiet)
+    assert asked == [1] and env.chunks[:3] == [12, 12, 6]
+    assert L.load(P.record_id("https://x/v"))["terms"] == {"Line": "Line"}

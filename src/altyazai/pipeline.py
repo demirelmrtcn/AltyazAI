@@ -10,16 +10,15 @@ import sys
 import tempfile
 import time
 from datetime import datetime
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import insights, library
+from . import insights, library, ollama, terms
 from .config import Config, cache_dir
 from .subtitles import Segment, embed, ffmpeg_exe, is_hallucination, media_info, merge_sentences, parse_vtt, split_all, write_chapters, write_srt
 from .transcribe import Lyrics, transcribe
-from .translate import GROUP, shorten, translate
+from .translate import GROUP, load_glossary, present, shorten, translate
 
 
 TMP_PREFIX = ".altyazai-"
@@ -192,13 +191,11 @@ def preflight(cfg: Config) -> None:
             raise RuntimeError("Claude API anahtarı yok: Ayarlar'a gir ya da ANTHROPIC_API_KEY ortam değişkenini ayarla.")
         return
     model = cfg.ollama_model
-    try:
-        with urllib.request.urlopen(cfg.ollama_url.rstrip("/") + "/api/tags", timeout=3) as r:
-            names = {m.get("name") for m in json.load(r).get("models", [])}
-    except (OSError, ValueError, AttributeError) as e:
+    state = ollama.status(cfg, model)
+    if state == "no_server":
         raise RuntimeError(f"Ollama'ya ulaşılamadı ({cfg.ollama_url}). Ollama'yı başlat; model kurulu değilse: "
-                           f"ollama pull {model}  (ya da Ayarlar'dan Claude API'yi seç).") from e
-    if (model if ":" in model else f"{model}:latest") not in names:
+                           f"ollama pull {model}  (ya da Ayarlar'dan Claude API'yi seç).")
+    if state == "no_model":
         raise RuntimeError(f"'{model}' modeli Ollama'da kurulu değil. Kur: ollama pull {model}")
 
 
@@ -332,6 +329,15 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
     model = cfg.anthropic_model if cfg.provider == "anthropic" else cfg.ollama_model
     digest = hashlib.sha1("\n".join(texts).encode("utf-8")).hexdigest()[:12]
     key = f"{cfg.provider}:{model}:{digest}"
+    saved = st.get("terms")
+    if isinstance(saved, dict) and saved.get("key") == key and isinstance(saved.get("map"), dict) \
+            and all(isinstance(x, str) for x in saved["map"].values()) and (saved["map"] or st.get("translate")):
+        vterms = saved["map"]  # boş liste yalnız çeviri başladıysa korunur (geçici hata sonrası yeniden denensin)
+    else:
+        vterms = {} if sung else terms.extract(texts, cfg, progress)
+        _save(job, terms={"key": key, "map": vterms})
+    used = sorted(present(load_glossary(vterms), texts).items())  # sözlük ya da liste değişirse yeniden çevrilir
+    key += ":" + hashlib.sha1(json.dumps(used, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
     ts, done, complete = st.get("translate"), [], False
     if isinstance(ts, dict) and ts.get("key") == key and isinstance(ts.get("done"), list) and all(isinstance(x, str) for x in ts["done"]):
         done, complete = ts["done"], bool(ts.get("complete"))
@@ -346,12 +352,12 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
     else:
         if done:
             on_tr(len(done), len(texts))
-        tr = translate(texts, cfg, on_tr, resume=done,
+        tr = translate(texts, cfg, on_tr, resume=done, terms=vterms,
                        checkpoint=lambda part: _save(job, translate={"key": key, "done": part, "complete": False}))
         _save(job, translate={"key": key, "done": tr, "complete": True})
     progress("Uzun altyazılar kısaltılıyor", 0.75)
     tr = shorten(texts, tr, [max(s.end - s.start, 0.5) for s in segs], cfg,
-                 lambda done, n: progress(f"Kısaltılıyor: {done} / {n}", 0.75 + 0.07 * done / n))
+                 lambda done, n: progress(f"Kısaltılıyor: {done} / {n}", 0.75 + 0.07 * done / n), terms=vterms)
     edited: dict[int, str] = {}  # yeniden işlemede elle düzeltilen satırlar korunur (İngilizce metin aynıysa)
     try:
         old = library.load(job.name)
@@ -381,7 +387,7 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
             pass
     if rec is not None:
         rec |= {"duration": duration, "segments": [[s.start, s.end, s.text, t] for s, t in zip(segs, tr)],
-                "model": keep_model or f"{cfg.provider}:{model}", "source_chapters": source, "source_chapters_kind": kind, **res}
+                "model": keep_model or f"{cfg.provider}:{model}", "terms": vterms, "source_chapters": source, "source_chapters_kind": kind, **res}
         if edited:
             rec["edited"] = sorted(edited)
     if kind == "local":
