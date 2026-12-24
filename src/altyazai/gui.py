@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import gui_theme as theme
-from . import library
+from . import library, live
 from .config import Config
 from .gui_setup import EMBED_MODEL, GlossaryPage, SetupCard
 from .gui_summary import MEDIA_EXTS, LibraryPage, MiniTimeline, SummaryPage, Timeline, clean, retryable, video_exists
@@ -227,7 +227,8 @@ class InsightsWorker(QThread):
 
 
 class AskWorker(QThread):
-    """Kayıttaki metne göre soruyu yanıtlar (ask.answer); ağ/model çağrısı yapar."""
+    """Soruyu yanıtlar: rec_id doluysa o kaydın metnine göre (ask.answer), boşsa bütün videolara (search.answer_all);
+    ağ/model çağrısı yapar."""
 
     done = Signal(object)
     failed = Signal(str)
@@ -238,6 +239,10 @@ class AskWorker(QThread):
 
     def run(self):
         try:
+            if not self.rec_id:
+                from . import search
+
+                return self.done.emit(search.answer_all(self.question, self.cfg))
             from .ask import answer
 
             rec = library.load(self.rec_id)
@@ -290,7 +295,7 @@ def _field(label: str, w: QWidget) -> QWidget:
 
 def _column(*items) -> QVBoxLayout:
     col = QVBoxLayout()
-    col.setSpacing(14)
+    col.setSpacing(12)  # ayarlar 660 px'e paylı sığsın (macOS yazı ölçüleri daha yüksek)
     for it in items:
         if isinstance(it, int):
             col.addSpacing(it)
@@ -307,6 +312,7 @@ class MainWindow(QMainWindow):
     _checked = Signal(int, str)  # denetim sırası, "ok" | "no_server" | "no_model"
     _pull_progress = Signal(object, str, object)  # Pull, durum metni, kesir ya da None
     _pull_ended = Signal(object, str)  # Pull, hata metni (boş: hata yok)
+    _recovered = Signal(object)  # çökmeden kalan canlı kayıtların kimlikleri
 
     def __init__(self):
         super().__init__()
@@ -322,7 +328,8 @@ class MainWindow(QMainWindow):
         self.retrier: InsightsWorker | None = None  # özet yeniden denemesi (tek seferde bir tane; altyazı kuyruğuyla yan yana çalışmaz)
         self._retry_id = ""
         self.asker: AskWorker | None = None  # videoya soru (tek seferde bir tane; kuyruk, özet denemesi ve canlı modla yan yana çalışmaz)
-        self._ask_id = ""
+        self._ask_id = ""  # "": soru bütün videolara
+        self._saved_id = ""  # canlı sekmede "Videolarım'a eklendi" satırının kaydı
         self._ask_res: tuple | None = None
         self._retry_res: tuple | None = None
         self._retry_err: dict[str, str] = {}  # kayıt kimliği -> son yeniden denemenin hatası (oturum boyunca)
@@ -375,6 +382,7 @@ class MainWindow(QMainWindow):
         self._apply_theme()
         self._show_page(0)
         self._check_setup()
+        self._recover()
 
     # ---------- tema ----------
     def _is_dark(self) -> bool:
@@ -402,6 +410,8 @@ class MainWindow(QMainWindow):
             for w in self.findChildren(cls):
                 w.update()
         self.sum_page.lst.viewport().update()
+        if self.sum_page.lines is not None:
+            self.sum_page.lines.viewport().update()
         self.link_icon.setPixmap(theme.icon("link", t["icon_link"], 18).pixmap(18, 18))
         self.pick_btn.setIcon(theme.icon("folder", t["muted"]))
         r, g, b, a = t["shadow"]
@@ -409,7 +419,7 @@ class MainWindow(QMainWindow):
         self.prog.set_colors(t)
         self.setup_card.set_colors(t)
         self.drop.set_colors(t)
-        segs = [self.seg, self.provider, self.theme_seg, self.insights_seg]
+        segs = [self.seg, self.provider, self.theme_seg, self.insights_seg, self.save_seg]
         if self.player_page:
             self.player_page.apply_theme(t)
             segs.append(self.player_page.seg)
@@ -484,6 +494,33 @@ class MainWindow(QMainWindow):
         self.live_btn.setCursor(Qt.PointingHandCursor)
         self.live_btn.clicked.connect(self._toggle_live)
         self.card_live = self._card(self.live_status, self.live_btn, stretch_first=True)
+        # canlı yazının saklanması: anahtar ve dürüst bir satır
+        self.save_note = QLabel(objectName="hint", wordWrap=True, textFormat=Qt.PlainText)
+        self.save_seg = Segmented(["Kaydet", "Kaydetme"], small=True)
+        self.save_seg.setFixedWidth(196)
+        self.save_seg.set_index(0 if self.cfg.live_save else 1)
+        self.save_seg.changed.connect(self._set_live_save)
+        self.live_opts = QWidget()
+        opts = QHBoxLayout(self.live_opts)
+        opts.setContentsMargins(18, 0, 0, 0)
+        opts.setSpacing(12)
+        opts.addWidget(self.save_note, 1)
+        opts.addWidget(self.save_seg)
+        self.saved_lbl = QLabel(objectName="rowTitle", textFormat=Qt.PlainText, wordWrap=True)
+        self.sum_btn = QPushButton("Özetle", objectName="rowBtn")
+        self.sum_btn.clicked.connect(self._summarize_saved)
+        self.open_saved_btn = QPushButton("Kaydı aç", objectName="rowBtn")
+        self.open_saved_btn.clicked.connect(lambda: self._open_rec(self._saved_id, PAGE_MAIN))
+        self.saved_box = QFrame(objectName="queueRow")
+        saved = QHBoxLayout(self.saved_box)
+        saved.setContentsMargins(18, 8, 8, 8)
+        saved.setSpacing(4)
+        saved.addWidget(self.saved_lbl, 1)
+        for b in (self.sum_btn, self.open_saved_btn):
+            b.setFixedHeight(32)
+            b.setCursor(Qt.PointingHandCursor)
+            saved.addWidget(b)
+        self._sync_save_note()
 
         self.meta = QLabel(objectName="meta", alignment=Qt.AlignCenter, textFormat=Qt.RichText)
         self.meta.setWordWrap(True)
@@ -509,6 +546,8 @@ class MainWindow(QMainWindow):
         col.addWidget(self.h1)
         col.addWidget(self.card_dl)
         col.addWidget(self.card_live)
+        col.addWidget(self.live_opts)
+        col.addWidget(self.saved_box)
         col.addWidget(self.busy_lbl)
         col.addWidget(self.meta)
         col.addWidget(self.prog)
@@ -553,6 +592,14 @@ class MainWindow(QMainWindow):
         self.h1.setText("Hangi videoyu Türkçe izlemek istersin?" if dl else "Ekrandaki videoya canlı Türkçe altyazı")
         self.card_dl.setVisible(dl)
         self.card_live.setVisible(not dl)
+        self.live_opts.setVisible(not dl)
+        if self._saved_id and not dl:
+            rec = clean(library.load(self._saved_id) or {})
+            if rec:
+                self.sum_btn.setVisible(retryable(rec))
+            else:  # kayıt silinmiş
+                self._saved_id = ""
+        self.saved_box.setVisible(not dl and bool(self._saved_id))
         busy = bool(self.expander or self._expand_q)
         self.busy_lbl.setVisible(dl and busy)
         self.meta.setVisible(dl and not busy and (not self._prog_on or bool(self._fail_msg)))
@@ -562,7 +609,7 @@ class MainWindow(QMainWindow):
         self._fit()
 
     def _col_widgets(self):
-        return [self.seg, self.h1, self.card_dl, self.card_live, self.busy_lbl, self.meta, self.prog, self.qlist, self.setup_card]
+        return [self.seg, self.h1, self.card_dl, self.card_live, self.live_opts, self.saved_box, self.busy_lbl, self.meta, self.prog, self.qlist, self.setup_card]
 
     def _fit(self):
         """Ana ekran liste/ek satırla uzayabilir: en küçük yükseklik içeriğe göre (en az MAIN_SIZE); sığmıyorsa pencere büyür."""
@@ -685,7 +732,7 @@ class MainWindow(QMainWindow):
         for b in (cancel, save):
             b.setCursor(Qt.PointingHandCursor)
         foot = QHBoxLayout()
-        foot.setContentsMargins(40, 16, 40, 24)
+        foot.setContentsMargins(40, 10, 40, 20)
         foot.setSpacing(8)
         foot.addStretch()
         foot.addWidget(cancel)
@@ -785,6 +832,7 @@ class MainWindow(QMainWindow):
         if not self._setup:
             self._setup_note = ""
         self._render_setup()
+        self._sync_ask()
 
     def _recheck(self):
         self.setup_card.show_no_server(checking=True)
@@ -868,8 +916,7 @@ class MainWindow(QMainWindow):
             return
         p.status, p.frac = status, frac
         self._render_setup()
-        if p.model == EMBED_MODEL:
-            self._sync_ask()
+        self._sync_ask()
 
     def _on_pull_ended(self, p: Pull, err: str):
         if p is not self._pull:
@@ -1115,12 +1162,31 @@ class MainWindow(QMainWindow):
         lp.open_summary.connect(self._open_from_library)
         lp.open_video.connect(self._open_video)
         lp.delete.connect(self._delete_rec)
+        lp.open_text.connect(self._open_text)
+        lp.ask_all.connect(self._start_ask_all)
+        lp.open_hit.connect(self._open_hit)
+        lp.model_action.connect(self._library_model)
 
     def _open_from_library(self, r: dict):
         """Özeti olan kayıt açılır; "Yeniden dene" / "Özet çıkar" ikinci bir tık istemeden denemeyi de başlatır."""
         self._open_summary(r, PAGE_LIBRARY)
         if retryable(r):
             self._start_retry(r["id"])
+
+    def _open_text(self, r: dict):
+        self._open_summary(r, PAGE_LIBRARY)
+        self.sum_page.show_text()
+
+    def _open_hit(self, rec_id: str, t: float | None):
+        """Arama sonucu / yanıt kaynağı: video duruyorsa o saniyeden oynatıcı, yoksa özet (canlı kayıtta yazının o satırı)."""
+        r = clean(library.load(rec_id) or {})
+        if not r:
+            return self._error("Bu videonun kaydı bulunamadı.")
+        if t is not None and video_exists(r):
+            return self._open_video(r, t)
+        self._open_summary(r, PAGE_LIBRARY)
+        if t is not None:
+            self.sum_page.show_text(t)
 
     def _open_rec(self, rec_id: str, frm: int):
         self._open_summary(library.load(rec_id) if rec_id else None, frm)
@@ -1145,6 +1211,7 @@ class MainWindow(QMainWindow):
             recs = []
         self.lib_page.busy_id = self._retry_id if self.retrier else ""
         self.lib_page.load(recs, confirm)
+        self._sync_ask()
 
     def _open_video(self, rec: dict | None, at: float | None = None):
         """Videoyu uygulama içi oynatıcıda açar (at: başlanacak saniye)."""
@@ -1212,6 +1279,7 @@ class MainWindow(QMainWindow):
         p.begin_write()  # Windows açık dosyanın üstüne yazdırmaz: önce bırak
         w.start()
         self._sync_retry()
+        self._sync_ask()
 
     def _write_finished(self):
         if self._closing or not self.writer:  # kapatma sorusu açık: sonuç "Hayır"da işlenir
@@ -1220,6 +1288,7 @@ class MainWindow(QMainWindow):
         self.writer = None
         self.player_page.write_done(self._write_id, self._write_err, self.stack.currentIndex() == PAGE_PLAYER)
         self._sync_retry()
+        self._sync_ask()
         self._pump()
 
     def _delete_rec(self, rec_id: str):
@@ -1252,19 +1321,21 @@ class MainWindow(QMainWindow):
         self.sum_page.set_retry(state, note)
         self._sync_player()
 
-    def _sync_ask(self):
-        """Özet sayfasındaki soru kutusu: kuyruk, özet denemesi, canlı mod ya da başka soru sürerken kapalı (neden gösterilir)."""
-        rid = (self.sum_page.rec or {}).get("id")
+    def _ask_block(self, rid: str | None) -> tuple[str, str]:
+        """Soru kutusunun durumu ve nedeni; rid "" bütün videolara soru."""
         if self.asker:
-            state, note = ("run", "") if self._ask_id == rid else ("block", "Başka bir soru yanıtlanıyor.")
-        elif self.worker:
-            state, note = "block", "Altyazı kuyruğu çalışırken soru sorulamaz."
-        elif self.retrier:
-            state, note = "block", "Özet hazırlanırken soru sorulamaz."
-        elif self.session:
-            state, note = "block", "Canlı altyazı açıkken soru sorulamaz."
-        else:
-            state, note = "", ""
+            return ("run", "") if self._ask_id == rid else ("block", "Başka bir soru yanıtlanıyor.")
+        if self.worker:
+            return "block", "Altyazı kuyruğu çalışırken soru sorulamaz."
+        if self.retrier:
+            return "block", "Özet hazırlanırken soru sorulamaz."
+        if self.session:
+            return "block", "Canlı altyazı açıkken soru sorulamaz."
+        return "", ""
+
+    def _sync_ask(self):
+        """Soru kutuları (özet sayfası ve Videolarım): kuyruk, özet denemesi, canlı mod ya da başka soru sürerken kapalı (neden gösterilir)."""
+        state, note = self._ask_block((self.sum_page.rec or {}).get("id"))
         action, p = "", self._pull
         if self.cfg.provider == "ollama":
             if p and p.model == EMBED_MODEL:
@@ -1275,17 +1346,40 @@ class MainWindow(QMainWindow):
             else:
                 note = note or self._embed_note
         self.sum_page.set_ask(state, note, action)
+        # Videolarım: soru modeli gerekmez (sözcükle de seçilir); eksik olabilecek tek şey çeviri modeli
+        state, note = self._ask_block("")
+        if self.writer and not state:
+            state, note = "block", "Videoya yazılırken soru sorulamaz."
+        action = ""
+        if self.cfg.provider == "ollama":
+            if p and p.model == self.cfg.ollama_model:
+                pct = "" if p.frac is None else f" %{int(p.frac * 100)}"
+                action, note = "Durdur", note or f"Çeviri modeli indiriliyor…{pct}"
+            elif self._setup == "no_model" and not p:
+                action, note = "Modeli indir", note or f"{self.cfg.ollama_model} modeli yüklü değil."
+        self.lib_page.set_ask(state, note, action)
+
+    def _library_model(self):
+        self._stop_pull() if self._pull else self._start_pull(self.cfg.ollama_model)
 
     def _start_ask(self, question: str):
         rid = (self.sum_page.rec or {}).get("id")
-        if not rid or not question or self.asker or self.worker or self.retrier or self.session or self._closing:
+        if rid:
+            self._ask(rid, question, lambda: self.sum_page.begin_ask(question))
+
+    def _start_ask_all(self, question: str):
+        if not self.writer:
+            self._ask("", question, lambda: self.lib_page.begin_ask(question))
+
+    def _ask(self, rid: str, question: str, begin):
+        if not question or self.asker or self.worker or self.retrier or self.session or self._closing:
             return
         self._ask_id, self._ask_res = rid, None
         self.asker = w = AskWorker(rid, question, self.cfg)
         w.done.connect(lambda res: setattr(self, "_ask_res", ("ok", res)))
         w.failed.connect(lambda msg: setattr(self, "_ask_res", ("err", msg)))
         w.finished.connect(self._ask_finished)
-        self.sum_page.begin_ask(question)
+        begin()
         w.start()
         self._sync_ask()
         self._sync_retry()
@@ -1303,7 +1397,10 @@ class MainWindow(QMainWindow):
             val = f"Uzun videolarda soru sormak için {EMBED_MODEL} modeli gerekiyor. Aşağıdan bir kez indirmen yeter."
         elif kind == "err":
             self._check_setup()
-        self.sum_page.answered(rid, kind, val)
+        if rid:
+            self.sum_page.answered(rid, kind, val)
+        else:
+            self.lib_page.answered(kind, val)
         self._sync_ask()
         self._sync_retry()
         self._pump()
@@ -1341,6 +1438,58 @@ class MainWindow(QMainWindow):
         self._pump()
 
     # ---------- canlı ----------
+    def _set_live_save(self, i: int):
+        self.cfg = replace(self.cfg, live_save=i == 0)
+        self._sync_save_note()
+        self._fit()
+        try:
+            self.cfg.save()
+        except OSError as e:
+            self._error(f"Ayarlar kaydedilemedi: {e}")
+
+    def _sync_save_note(self):
+        on = self.cfg.live_save
+        if self.session:
+            text = "● Yazı kaydediliyor. Ses kaydedilmez." if on else "Bu oturum kaydedilmiyor."
+        else:
+            text = ("Durdurunca konuşulanların yazısı Videolarım'a eklenir. Ses saklanmaz." if on else
+                    "Yazı saklanmaz: durdurunca hiçbir şey kalmaz.")
+        self.save_note.setText(text)
+        self.save_seg.setEnabled(not self.session)  # süren oturumun ayarı değişmez
+
+    def _recover(self):
+        """Çökmeden kalan canlı günlükleri arka planda kayda çevrilir: pencere beklemez."""
+        self._recovered.connect(self._on_recovered)
+
+        def work():
+            try:
+                ids = live.recover()
+                if ids:
+                    self._recovered.emit(ids)
+            except Exception:  # kurtarılamayan günlük yerinde kalır; açılışı bozmasın (ya da pencere kapandı)
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_recovered(self, ids: list):
+        if self._closing:
+            return
+        self._show_saved(ids[-1], "Yarım kalan canlı kayıt Videolarım'a eklendi")
+        if self.stack.currentIndex() == PAGE_LIBRARY:
+            self._load_library(self.lib_page.confirm)
+
+    def _show_saved(self, rec_id: str, text: str):
+        self._saved_id = rec_id
+        self.saved_lbl.setText(text)
+        self._sync_segment()
+
+    def _summarize_saved(self):
+        """Özet sayfasını açar ve var olan özet denemesini başlatır (pahalı iş yalnız bu tıkla)."""
+        rid = self._saved_id
+        self._open_rec(rid, PAGE_MAIN)
+        if (self.sum_page.rec or {}).get("id") == rid and retryable(self.sum_page.rec):
+            self._start_retry(rid)
+
     def _toggle_live(self):
         if self.session:  # durdur: bloklamadan; bitişi finished sinyali bildirir
             self.live_btn.setEnabled(False)
@@ -1360,13 +1509,22 @@ class MainWindow(QMainWindow):
         self.session.finished.connect(self._live_finished)
         self.session.start()
         self.live_btn.setText("Durdur")
+        self._saved_id = ""
+        self._sync_save_note()
+        self._sync_segment()
         self._sync_ask()
 
     def _live_finished(self):
-        self.session = None
+        session, self.session = self.session, None
         self.live_btn.setText("Başlat")
         self.live_btn.setEnabled(True)
         self.live_status.setText("Durduruldu.")
+        self._sync_save_note()
+        if session and (rid := session.save()):
+            self._show_saved(rid, "Canlı kayıt Videolarım'a eklendi")
+            if self.stack.currentIndex() == PAGE_LIBRARY:
+                self._load_library(self.lib_page.confirm)
+        self._sync_segment()
         self._sync_ask()
 
     def _live_error(self, msg: str):
@@ -1429,6 +1587,8 @@ class MainWindow(QMainWindow):
         if self.session:
             self.session.stop()
             self.session.wait(2)
+            self.session.save()
+            self.session = None  # geç gelen finished ikinci kez kaydetmesin
         self.overlay.close()
         super().closeEvent(e)
 

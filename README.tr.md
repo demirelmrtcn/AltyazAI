@@ -108,6 +108,8 @@ Windows'ta `.venv\Scripts\altyazai-gui.exe` uygulamayı konsol penceresi olmadan
 - **Tek temiz dosya.** Türkçe altyazısı açılıp kapatılabilen tek bir `.mkv` alırsın. Video ve ses yeniden kodlanmaz. Bölümler aynı dosyanın içine yazılır, özet uygulamanın kendi kütüphanesinde durur: videonun yanına başka dosya konmaz.
 - **Uygulamada izle.** Yanında tıklanabilir altyazı listesi, istersen altında İngilizcesi. Özetteki ve yanıtlardaki dakikalar videoyu o andan açar.
 - **Altyazıyı düzelt.** Yanlış satırı izlerken düzelt, "Videoya yaz" de; video yeniden kodlanmaz.
+- **Canlı altyazıyı sakla.** Canlı modu durdurunca konuşulanların yazısı "Videolarım"a eklenir; özetini çıkarabilir, soru sorabilirsin. Ses hiç kaydedilmez.
+- **Tüm videolarında ara.** "Videolarım"da bir sözcük yaz, söylendiği dakikayı bul; ya da tek soruyu bütün videolarına birden sor.
 - **Videoya soru sor.** Özetin altındaki kutuya sorunu yaz. Dayandığı dakikalarla birlikte kısa bir Türkçe yanıt alırsın; dakikaya tıklayınca video o andan oynar.
 - **Kaldığı yerden sürer.** İş yarıda kesilirse aynı kaynağı yeniden çalıştır; biten son adımdan devam eder.
 - **Şarkılar.** Konuşma bulunamazsa uygulama şarkı sözlerini ayrıca arar.
@@ -165,6 +167,16 @@ Bir kaynak hata verirse diğerleri yine işlenir ve çıkış kodu 1 olur.
 | Windows | `%LOCALAPPDATA%\AltyazAI\kutuphane` |
 | macOS | `~/Library/Application Support/AltyazAI/kutuphane` |
 | Linux | `$XDG_DATA_HOME/AltyazAI/kutuphane` (varsayılan `~/.local/share/AltyazAI/kutuphane`) |
+
+</details>
+
+<details>
+<summary><b>🔎 Canlı kayıtlar ve tüm videolarda arama</b></summary>
+
+- **Ne saklanır.** Yalnız yazı ve zamanları, kendi bilgisayarında. Hiçbir şey kalmasın istersen canlı modun altındaki "Kaydetme"yi seç. 30 saniyeden kısa oturum saklanmaz.
+- **Canlı moddan sonra.** Bölümler ve özet için "Özetle"ye, yazıyı okumak için "Kaydı aç"a bas. Uygulama beklenmedik biçimde kapanırsa yazı sonraki açılışta kurtarılır.
+- **Aramak.** "Videolarım"ın üstündeki kutuya yaz. Aksan ve büyük/küçük harf fark etmez; Türkçe ve İngilizce satırların ikisinde de aranır. Sonuca tıklayınca video o andan oynar.
+- **Bütün videolara sormak.** Soruyu yazıp "Sor"a bas ya da sonuna "?" koyup Enter'a bas. Yanıt, dayandığı videoları ve dakikaları gösterir. Yerel model ayrıntıları karıştırabilir; önemli bir bilgiyi kaynağından kontrol et. `embeddinggemma` kuruluysa başka sözcüklerle anlatılan yerleri de bulur.
 
 </details>
 
@@ -285,7 +297,6 @@ Bazı oynatıcılar tam ekranda diğer pencereleri gizler. Pencereli ya da kenar
 - Çeviri kalitesi modele bağlıdır. Küçük yerel modeller ara sıra hata yapar.
 - Özetleri, bölüm başlıklarını ve soru yanıtlarını küçük bir yerel model yazar; hata içerebilir. Önemli bir bilgiyi videodan kontrol et.
 - Şarkı sözleri yoğun müzik altında yanlış duyulabilir.
-- Canlı mod macOS'ta denenmedi.
 
 ## Klasör yapısı
 
@@ -305,6 +316,7 @@ src/altyazai/
   pipeline.py     kaynak çözme -> ön kontrol -> indirme -> ses çözme -> çeviri -> bölüm ve özet -> gömme, devam kaydı, özeti yeniden deneme
   insights.py     döküm metninden bölümler, özet ve ana noktalar
   ask.py          videoya soru: dökümden yanıt ve dayandığı cümleler
+  search.py       bütün kayıtlarda arama ve soru
   edits.py        elle altyazı düzeltme: kayda, istenince videoya yazar
   library.py      her video için bir JSON kaydı (özet, bölümler, satırlar)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), şarkı geçişi

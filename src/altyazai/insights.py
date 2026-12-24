@@ -128,6 +128,7 @@ def _model_chapters(segs, cfg, say) -> list[dict]:
     for k, w in enumerate(wins):
         say("Bölümler bulunuyor", 0.3 * k / len(wins))
         want = max(1, round((segs[w[-1] - 1].end - segs[w[0] - 1].start) / SEC_PER_CHAPTER))
+        want = min(want, max(1, len(w) // 5))  # canlı kayıttaki uzun sessizlikler bölüm sayısını şişirmesin
         rows = _ask(_SEG, f"Yaklaşık {want} bölüm bul.\nCümleler:\n" + _numbered(w, texts), lambda o: _parse(o, w[0], w[-1]), cfg)
         found += rows or []  # geçersiz pencere atlanır: cümleleri önceki bölümde kalır
     keep: list[dict] = []

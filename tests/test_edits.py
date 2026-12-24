@@ -143,3 +143,11 @@ def test_apply_edits(lib, mkv, tmp_path, monkeypatch):
     monkeypatch.setattr(E, "replace_subtitle", meanwhile)
     rec = E.apply_edits("r1")
     assert rec["edits_pending"] is True and rec["segments"][2][3] == "İki."
+
+
+def test_live_record_has_no_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path)
+    L.save({"id": "live-1", "source": "live", "path": "", "segments": [[0, 1, "Hi.", ""]]})
+    assert "edits_pending" not in E.edit_segment("live-1", 0, "Selam.")
+    with pytest.raises(RuntimeError, match="Canlı kayıtta video yok"):
+        E.apply_edits("live-1")

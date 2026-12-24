@@ -78,7 +78,7 @@ def test_question_checks_and_limit(monkeypatch):
         A.answer(rec(), "   ", Config())
     calls = model(monkeypatch, "C.\nKAYNAK: 1")
     A.answer(rec(), "x" * 900, Config())
-    assert len(calls[0][0].rsplit("Soru: ", 1)[1]) == A.MAX_QUESTION
+    assert calls[0][0].rsplit("Soru: ", 1)[1] == "x" * A.MAX_QUESTION + A.LANG
 
 
 def test_bad_record():
@@ -178,3 +178,11 @@ def test_short_sentences_count_numbering_and_bad_time_is_rejected(monkeypatch):
     assert A.answer(short, "soru?", Config())["found"] and seen == [1800]
     with pytest.raises(RuntimeError, match="döküm yok"):
         A.answer({"segments": [[None, 1, "a", "b"]]}, "soru?", Config())
+
+
+def test_live_record_not_found_and_empty_translation(monkeypatch):
+    r = rec()
+    r["source"], r["segments"][0][3] = "live", ""
+    model(monkeypatch, "YOK", "C.\nKAYNAK: 1")
+    assert A.answer(r, "soru?", Config())["text"] == A.NOT_FOUND_LIVE
+    assert A.answer(r, "soru?", Config())["sources"][0]["text"] == "sentence 1"

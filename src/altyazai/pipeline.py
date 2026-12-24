@@ -231,7 +231,7 @@ def _prune(keep: Path, days: int = 7) -> None:
         return
     for d in root.iterdir():
         try:
-            if d.is_dir() and d != keep and time.time() - d.stat().st_mtime > days * 86400:
+            if d.is_dir() and d != keep and d.name not in ("live", "embed") and time.time() - d.stat().st_mtime > days * 86400:
                 shutil.rmtree(d, ignore_errors=True)
         except OSError:
             pass

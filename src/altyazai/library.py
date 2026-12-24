@@ -1,15 +1,25 @@
-"""Kütüphane: her video için bir JSON kaydı (özet, bölümler, çeviri). Videoya dokunmaz."""
+"""Kütüphane: her video ya da canlı kayıt için bir JSON kaydı (özet, bölümler, çeviri). Videoya dokunmaz."""
 import json
 import os
 import re
 
-from .config import library_dir
+from .config import cache_dir, library_dir
 
 
 def _path(rec_id: str):
     if not re.fullmatch(r"[\w-]+", rec_id):  # yol kaçışı olmasın
         raise ValueError(f"Geçersiz kayıt kimliği: {rec_id!r}")
     return library_dir() / f"{rec_id}.json"
+
+
+def journal_path(rec_id: str):
+    """Canlı kaydın satır satır yazılan günlüğü (bkz. live.py)."""
+    return cache_dir() / "live" / f"{_path(rec_id).stem}.jsonl"
+
+
+def embed_path(rec_id: str):
+    """Kaydın gömme önbelleği (bkz. search.py)."""
+    return cache_dir() / "embed" / f"{_path(rec_id).stem}.npz"
 
 
 def save(rec: dict) -> None:
@@ -38,4 +48,11 @@ def list_records() -> list[dict]:
 
 
 def delete(rec_id: str) -> None:
-    _path(rec_id).unlink(missing_ok=True)
+    p = _path(rec_id)
+    p.unlink(missing_ok=True)
+    e = embed_path(rec_id)
+    for extra in (p.with_suffix(".json.tmp"), journal_path(rec_id), e, e.with_name(e.stem + ".tmp.npz")):  # geride iz kalmasın
+        try:
+            extra.unlink(missing_ok=True)
+        except OSError:  # kullanımda (süren canlı oturum)
+            pass

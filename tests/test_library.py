@@ -38,3 +38,14 @@ def test_library_dir_per_platform(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "d"))
     assert library_dir() == tmp_path / "d" / "AltyazAI" / "kutuphane"
+
+
+def test_delete_leaves_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")
+    monkeypatch.setattr(L, "cache_dir", lambda: tmp_path / "cache")
+    L.save(rec("d" * 16, "x"))
+    for p in (L.journal_path("d" * 16), L.embed_path("d" * 16), L._path("d" * 16).with_suffix(".json.tmp")):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+    L.delete("d" * 16)
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]

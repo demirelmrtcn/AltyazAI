@@ -3,6 +3,7 @@ Kayıtlar dış veridir (elle düzenlenmiş ya da eski sürümden olabilir): cle
 import html
 import math
 import re
+from bisect import bisect_right
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +23,7 @@ STATUSES = ("ok", "failed", "skipped")
 MEDIA_EXTS = frozenset(
     "mp4 mkv webm mov avi m4v ts m2ts mts flv wmv mpg mpeg 3gp ogv mp3 wav m4a aac flac ogg opus wma".split())
 OFF_REASON = "Özet ayarı kapalı"  # pipeline._insights'ın ayar kapalıyken yazdığı neden
+PENDING_REASON = "Özet henüz çıkarılmadı"  # live._write_record'un yeni canlı kayda yazdığı neden
 
 
 # ---------------------------------------------------------------- veri
@@ -59,7 +61,10 @@ def clean(r: dict) -> dict | None:
     status = r.get("status") if r.get("status") in STATUSES else ("ok" if summary or chs else "skipped")
     if status == "ok" and not summary and not chs:
         status = "skipped"
-    return {"id": rid, "title": _txt(r.get("title")) or "Adsız video", "path": r["path"] if isinstance(r.get("path"), str) else "",
+    live = r.get("source") == "live" or r.get("live") is True  # canlı kayıt: video yok, yazı var (temizlenmiş kayıt yeniden temizlenebilir)
+    if live and status == "failed" and _txt(r.get("reason")) == PENDING_REASON:
+        status = "skipped"  # henüz denenmedi: hata gibi görünmesin
+    return {"id": rid, "live": live, "segments": r.get("segments") if live else None, "title": _txt(r.get("title")) or "Adsız video", "path": r["path"] if isinstance(r.get("path"), str) else "",
             "created": r["created"] if isinstance(r.get("created"), str) else "", "status": status, "reason": _txt(r.get("reason")),
             "duration": max(_num(r.get("duration")), chs[-1]["end"] if chs else 0.0), "summary": summary, "chapters": chs}
 
@@ -90,8 +95,8 @@ def date_text(iso: str) -> str:
 
 
 def retryable(r: dict) -> bool:
-    """Özeti şimdi (yeniden) çıkarılabilir: başarısız, ya da ayar kapalıyken atlanmış. Kısa video ve şarkıda yok."""
-    return r["status"] == "failed" or (r["status"] == "skipped" and r["reason"] == OFF_REASON)
+    """Özeti şimdi (yeniden) çıkarılabilir: başarısız, ayar kapalıyken atlanmış ya da henüz özetlenmemiş canlı kayıt. Kısa video ve şarkıda yok."""
+    return r["status"] == "failed" or (r["status"] == "skipped" and (r["reason"] == OFF_REASON or r["live"]))
 
 
 def video_exists(r: dict) -> bool:
@@ -627,6 +632,9 @@ class SummaryPage(QWidget):
         self.hist: dict[str, list[dict]] = {}  # kayıt kimliği -> sorular [{"q", "state", "res"}]; program kapanana kadar, diske yazılmaz
         self.showing = False  # sağ bölmede yanıt görünüyor
         self._ask_state = ""
+        self.reading = False  # özetli canlı kayıtta yazı görünümü açık
+        self.lines = None  # canlı kaydın yazısı (oynatıcının satır listesi); ilk gerektiğinde kurulur
+        self._starts: list[float] = []
         self.setFocusPolicy(Qt.ClickFocus)  # Esc ile kutudan çıkınca odak sayfada kalır
         self.back_btn = icon_btn("Geri")
         self.back_btn.clicked.connect(self.back)
@@ -635,12 +643,18 @@ class SummaryPage(QWidget):
         self.open_btn.setFixedHeight(40)
         self.open_btn.setCursor(Qt.PointingHandCursor)
         self.open_btn.clicked.connect(self.open_video)
+        self.text_btn = QPushButton("Yazıyı oku", objectName="ghost")  # yalnız özetli canlı kayıtta
+        self.text_btn.setFixedHeight(40)
+        self.text_btn.setCursor(Qt.PointingHandCursor)
+        self.text_btn.clicked.connect(self._toggle_text)
+        self.text_btn.hide()
         head = QHBoxLayout()
         head.setContentsMargins(24, 18, 24, 8)
         head.setSpacing(8)
         head.addWidget(self.back_btn)
         head.addWidget(self.title, 1)
         head.addWidget(self.open_btn)
+        head.addWidget(self.text_btn)
 
         # görünüm 0: özet
         self.tl, self.lst, self.detail = Timeline(), ChapterList(), DetailPane()
@@ -731,7 +745,7 @@ class SummaryPage(QWidget):
         self.retry_btn.setCursor(Qt.PointingHandCursor)
         self.retry_btn.clicked.connect(self.retry)
         msg = QWidget()
-        ml = QVBoxLayout(msg)
+        self.msg_lay = ml = QVBoxLayout(msg)
         ml.setContentsMargins(56, 0, 56, 60)
         ml.setSpacing(12)
         ml.addStretch(1)
@@ -760,11 +774,15 @@ class SummaryPage(QWidget):
         """r: clean() çıktısı. err: son yeniden denemenin hatası (kayıttaki nedenin yerine gösterilir)."""
         same = bool(self.rec) and self.rec["id"] == r["id"]
         if not same:  # yeni kayıt: özetle açılır; soruları hist'te durur
-            self.showing = False
+            self.showing = self.reading = False
             self.edit.clear()
         self.rec = r
         self.title.set_full(r["title"])
-        ok = video_exists(r)
+        ok, live = video_exists(r), r["live"]
+        self.open_btn.setVisible(not live)
+        self.text_btn.setVisible(live and r["status"] == "ok")
+        self.edit.setPlaceholderText("Bu kayda soru sor" if live else "Bu videoya soru sor")
+        self.edit.setAccessibleName(self.edit.placeholderText())
         self.open_btn.setEnabled(ok)
         self.open_btn.setToolTip("Videoyu altyazısıyla izle" if ok else "Video bulunamadı")
         if r["status"] == "ok":
@@ -779,14 +797,76 @@ class SummaryPage(QWidget):
                 self._show_ans()
             else:
                 self.pick(sel if sel is not None and sel < len(chs) else None)
+            if live and self.reading:
+                self.show_text()
+            else:
+                self.reading = False
+                self.text_btn.setText("Yazıyı oku")
         else:
+            self.reading = False
             self.views.setCurrentIndex(1)
             failed = r["status"] == "failed"
-            self.msg_h.setText("Özet çıkarılamadı" if failed else "Bu videonun özeti yok")
-            self.msg_t.setText(err or r["reason"] or ("Ayrıntı kaydedilmemiş." if failed else "Bu video için özet çıkarılmadı."))
-            self.msg_n.setText("Altyazı videoya yine de eklendi.")
+            self.msg_h.setText("Özet çıkarılamadı" if failed or (live and err) else "Bu kaydın özeti yok" if live else "Bu videonun özeti yok")
+            why = "" if live and r["reason"] == PENDING_REASON else r["reason"]  # başlık zaten "özeti yok" diyor
+            self.msg_t.setText(err or why or ("Ayrıntı kaydedilmemiş." if failed else "" if live else "Bu video için özet çıkarılmadı."))
+            self.msg_n.setText("Söylenenlerin yazısı aşağıda." if live else "Altyazı videoya yine de eklendi.")
+            self._msg_mode(message=True, text=live)
             self.retry_btn.setVisible(retryable(r))
             self.set_retry("")
+
+    def _msg_mode(self, message: bool, text: bool) -> None:
+        """Görünüm 1: ortada özet-yok iletisi ve/veya (canlı kayıtta) altında yazının tamamı."""
+        for w in (self.msg_h, self.msg_t, self.msg_n):
+            w.setVisible(message and bool(w.text()))
+        if not message:
+            self.retry_btn.hide()
+            self.msg_x.hide()
+        ml = self.msg_lay
+        if text:
+            self._fill_lines()
+        if self.lines is not None:
+            self.lines.setVisible(text)
+        ml.setStretch(0, 0 if text else 1)
+        ml.setStretch(ml.count() - 1, 0 if text else 1)
+        ml.setContentsMargins(*((32, 6, 32, 18) if text else (56, 0, 56, 60)))
+
+    def _fill_lines(self) -> None:
+        from .gui_player import LineList, rows  # tembel: QtMultimedia açılışı yavaşlatmasın
+
+        if self.lines is None:
+            self.lines = LineList()
+            self.lines.setAccessibleName("Kaydın yazısı")
+            self.msg_lay.insertWidget(self.msg_lay.count() - 1, self.lines, 1)
+        segs = sorted((s for _, s in rows(self.rec["segments"])), key=lambda s: s[0])
+        self._starts = [s[0] for s in segs]
+        self.lines.clear()
+        self.lines.line.tw = 56 if self.rec["duration"] >= 3600 else 44
+        for a, _, en, tr in segs:
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, (fmt(a), _txt(tr) or _txt(en), ""))
+            it.setData(Qt.AccessibleTextRole, f"{fmt(a)} {_txt(tr) or _txt(en)}")
+            self.lines.addItem(it)
+
+    def show_text(self, at: float | None = None) -> None:
+        """Canlı kayıt: yazıyı gösterir; at verilirse o andaki satır seçilip ortaya getirilir."""
+        if not (self.rec and self.rec["live"]):
+            return
+        if self.rec["status"] == "ok":
+            self.reading = True
+            self.text_btn.setText("Özete dön")
+            self._msg_mode(message=False, text=True)
+            self.views.setCurrentIndex(1)
+        if at is not None and (k := bisect_right(self._starts, at + 0.05) - 1) >= 0:
+            self.lines.setCurrentRow(k)
+            QTimer.singleShot(50, self.lines, lambda: self.lines.currentItem() and self.lines.scrollToItem(
+                self.lines.currentItem(), QListWidget.PositionAtCenter))  # yerleşim otursun
+
+    def _toggle_text(self) -> None:
+        if not self.reading:
+            return self.show_text()
+        self.reading = False
+        self.text_btn.setText("Yazıyı oku")
+        self.views.setCurrentIndex(0)
 
     def set_retry(self, state: str, note: str = "") -> None:
         """state: "" kullanılabilir | "run" özet hazırlanıyor | "block" şimdi başlatılamaz (note nedenini söyler)."""
@@ -899,7 +979,9 @@ class SummaryPage(QWidget):
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
-            if self.showing:
+            if self.reading:
+                self._toggle_text()
+            elif self.showing:
                 self.pick(None)
             else:
                 self.back.emit()
@@ -914,6 +996,10 @@ class LibraryPage(QWidget):
     open_video = Signal(object)
     delete = Signal(str)
     add_video = Signal()
+    open_text = Signal(object)  # canlı kaydın yazısı (özet denemesi başlatmadan)
+    ask_all = Signal(str)
+    open_hit = Signal(str, object)  # kayıt kimliği, saniye ya da None
+    model_action = Signal()
     ROW_H = 86
 
     def __init__(self):
@@ -921,6 +1007,9 @@ class LibraryPage(QWidget):
         self.recs: list[dict] = []
         self.confirm: str | None = None
         self.busy_id = ""  # özeti şimdi hazırlanan kayıt: silinemez
+        self.hits: list[dict] = []
+        self.qa: dict | None = None  # son "bütün videolara" sorusu {"q", "state": "wait"|"ok"|"err", "res"}
+        self._ask_state = self._note = self._search_err = ""
         self.back_btn = icon_btn("Geri")
         self.back_btn.clicked.connect(self.back)
         self.count = QLabel(objectName="meta", textFormat=Qt.PlainText)
@@ -960,20 +1049,64 @@ class LibraryPage(QWidget):
         el.addWidget(add, 0, Qt.AlignHCenter)
         el.addStretch(1)
 
+        # arama ve bütün videolara soru
+        self.query = QLineEdit(maxLength=500, placeholderText="Videolarında ara ya da soru sor")
+        self.query.setFixedHeight(40)
+        self.query.setAccessibleName("Videolarında ara ya da soru sor")
+        self.query.installEventFilter(self)
+        self.ask_btn = QPushButton("Sor", objectName="primary")
+        self.ask_btn.setProperty("wide", True)
+        self.ask_btn.setFixedHeight(40)
+        self.ask_btn.setCursor(Qt.PointingHandCursor)
+        self.ask_btn.setToolTip("Sorunu bütün videolarına sor")
+        self.ask_note = QLabel(objectName="hint", wordWrap=True, textFormat=Qt.PlainText)
+        self.model_btn = QPushButton(objectName="pick")
+        self.model_btn.setFixedHeight(32)
+        self.model_btn.setCursor(Qt.PointingHandCursor)
+        self.model_btn.clicked.connect(self.model_action)
+        self.search_box = QWidget()
+        sb = QVBoxLayout(self.search_box)
+        sb.setContentsMargins(24, 0, 24, 10)
+        sb.setSpacing(6)
+        for items in ((self.query, self.ask_btn), (self.ask_note, self.model_btn)):
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            line.addWidget(items[0], 1)
+            line.addWidget(items[1])
+            sb.addLayout(line)
+        self._timer = QTimer(self, singleShot=True, interval=200)  # yazarken her tuşta aranmasın
+        self._timer.timeout.connect(self._search)
+        self.query.textChanged.connect(self._typed)
+        self.query.returnPressed.connect(self._enter)
+        self.ask_btn.clicked.connect(self._submit)
+
+        self.found = QScrollArea(objectName="queue")
+        self.found.setWidgetResizable(True)
+        self.found.setFrameShape(QFrame.NoFrame)
+        self.found.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        fb = QWidget(objectName="queueBody")
+        self.found_col = QVBoxLayout(fb)
+        self.found_col.setContentsMargins(24, 0, 18, 24)
+        self.found_col.setSpacing(6)
+        self.found.setWidget(fb)
+
         self.views = QStackedWidget()
         self.views.addWidget(self.scroll)
         self.views.addWidget(empty)
+        self.views.addWidget(self.found)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addLayout(head)
+        lay.addWidget(self.search_box)
         lay.addWidget(self.views, 1)
+        self.set_ask("")
 
     def load(self, recs: list[dict], confirm: str | None = None) -> None:
         """recs: clean() çıktıları. confirm: satır içi silme onayı açık olan kayıt."""
         self.recs, self.confirm = recs, confirm if any(r["id"] == confirm for r in recs) else None
-        self.count.setText(f"{len(recs)} video" if recs else "")
-        self.views.setCurrentIndex(0 if recs else 1)
+        self.count.setText(f"{len(recs)} {'kayıt' if any(r['live'] for r in recs) else 'video'}" if recs else "")
+        self.search_box.setVisible(bool(recs))
         v = self.scroll.verticalScrollBar().value()
         while self.col.count():
             w = self.col.takeAt(0).widget()
@@ -984,6 +1117,180 @@ class LibraryPage(QWidget):
             self.col.addWidget(self._row(r))
         self.col.addStretch()
         self.scroll.verticalScrollBar().setValue(v)
+        self._search()
+
+    # ---------- arama ve soru ----------
+    def _q(self) -> str:
+        return self.query.text().strip()
+
+    def _typed(self) -> None:
+        self._sync_ask()
+        if self._q():
+            self._timer.start()
+        else:
+            self._search()  # boş kutu: liste hemen döner
+
+    def _search(self) -> None:
+        self._timer.stop()
+        q = self._q()
+        self.hits, self._search_err = [], ""
+        if q and self.recs:
+            try:
+                from . import search
+
+                known = {r["id"] for r in self.recs}
+                self.hits = [h for h in search.find(q) if isinstance(h, dict) and h.get("id") in known]
+            except Exception as e:
+                self._search_err = f"Arama yapılamadı: {e}"[:300]
+        self._render()
+
+    def _enter(self) -> None:
+        """Enter aramayı hemen yapar; yalnız "?" ile biten yazı soru sayılır (model çağrısı yavaş: yanlışlıkla başlamasın)."""
+        if self._q().endswith("?"):
+            self._submit()
+        else:
+            self._search()
+
+    def _submit(self) -> None:
+        if self.ask_btn.isEnabled():
+            self._search()
+            self.ask_all.emit(self._q())
+
+    def set_ask(self, state: str, note: str = "", action: str = "") -> None:
+        """state: "" sorulabilir | "run" yanıt hazırlanıyor | "block" şimdi sorulamaz (note nedenini söyler)."""
+        self._ask_state, self._note = state, note
+        self.model_btn.setText(action)
+        self._sync_ask()
+
+    def _sync_ask(self) -> None:
+        q = self._q()
+        other = self._ask_state == "run" and (not self.qa or self.qa["q"] != q)
+        note = "Önceki soru yanıtlanıyor." if other else self._note
+        self.ask_btn.setEnabled(self._ask_state == "" and bool(q))
+        self.ask_note.setText(note)
+        self.ask_note.setVisible(bool(q and note))
+        self.model_btn.setVisible(bool(q and self.model_btn.text()))
+
+    def begin_ask(self, q: str) -> None:
+        self.qa = {"q": q, "state": "wait", "res": None}
+        self._render()
+
+    def answered(self, kind: str, val) -> None:
+        if not self.qa or self.qa["state"] != "wait":
+            return
+        if kind == "ok" and isinstance(val, dict):
+            srcs = [{"id": x.get("id"), "title": _txt(x.get("title")), "t": None if x.get("t") is None else max(_num(x["t"]), 0.0)}
+                    for x in _list(val.get("sources")) if isinstance(x, dict)]
+            self.qa.update(state="ok", res={"text": str(val.get("answer") or "").strip(), "sources": srcs, "found": bool(val.get("found"))})
+        else:
+            self.qa.update(state="err", res=str(val) if kind == "err" and val else "Yanıt alınamadı.")
+        self._render()
+
+    def _render(self) -> None:
+        q = self._q()
+        self._sync_ask()
+        while self.found_col.count():
+            w = self.found_col.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        if not (q and self.recs):
+            return self.views.setCurrentIndex(0 if self.recs else 1)
+        text = DetailPane._text
+        answered = bool(self.qa) and self.qa["q"] == q  # yazı değişince eski yanıt görünmez
+        if answered:
+            self.found_col.addWidget(self._answer_card())
+        groups: dict[str, list[dict]] = {}
+        for h in self.hits:
+            groups.setdefault(h["id"], []).append(h)
+        if groups:
+            n = len(self.hits)
+            self.found_col.addWidget(text(f"{'İlk ' if n >= 50 else ''}{n} sonuç, {len(groups)} kayıtta", "hint"))
+        elif self._search_err or not answered:  # tam soru cümlesi aramada çıkmayabilir: yanıtın altında "eşleşme yok" denmez
+            self.found_col.addWidget(text(self._search_err or "Aramada eşleşme yok. Bunu soru olarak sormak için “Sor”a bas.", "hint"))
+        titles = {r["id"]: r["title"] for r in self.recs}
+        for rid, hits in groups.items():
+            card, col = self._card()
+            title = ElidedLabel("libTitle")
+            title.set_full(titles[rid])
+            op = row_btn("Aç", titles[rid])
+            op.clicked.connect(lambda _=False, rid=rid: self.open_hit.emit(rid, None))
+            head = QHBoxLayout()
+            head.addWidget(title, 1)
+            head.addWidget(op)
+            col.addLayout(head)
+            for h in hits:
+                kind, t = h.get("kind"), h.get("t")
+                if kind == "title":
+                    continue  # başlık zaten kartın başında
+                snippet = _txt(h.get("text"))
+                col.addWidget(self._hit(rid, t, "Özet" if kind == "summary" else "" if t is None else fmt(t),
+                                        f"Bölüm: {snippet}" if kind == "chapter" else snippet))
+            self.found_col.addWidget(card)
+        self.found_col.addStretch()
+        self.views.setCurrentIndex(2)
+
+    @staticmethod
+    def _card() -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame(objectName="queueRow")
+        col = QVBoxLayout(card)
+        col.setContentsMargins(14, 8, 8, 8)
+        col.setSpacing(2)
+        return card, col
+
+    def _hit(self, rid: str, t, stamp: str, text: str) -> QPushButton:
+        """Tıklanır tek satır: dakika + metin; tamamı ipucunda."""
+        b = QPushButton(objectName="rowBtnMute")
+        b.setFixedHeight(30)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setToolTip(tip(text))
+        b.setAccessibleName(f"{stamp} {text}".strip())
+        b.clicked.connect(lambda _=False: self.open_hit.emit(rid, t))
+        h = QHBoxLayout(b)
+        h.setContentsMargins(0, 0, 6, 0)
+        h.setSpacing(8)
+        when = QLabel(stamp, objectName="mono", textFormat=Qt.PlainText)
+        when.setFixedWidth(56)
+        body = ElidedLabel("rowTitle")
+        body.set_full(text)
+        for w in (when, body):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        h.addWidget(when)
+        h.addWidget(body, 1)
+        return b
+
+    def _answer_card(self) -> QFrame:
+        card, col = self._card()
+        col.setContentsMargins(14, 12, 14, 12)
+        col.setSpacing(8)
+        st, res, text = self.qa["state"], self.qa["res"], DetailPane._text
+        col.addWidget(text(self.qa["q"], "askQ"))
+        if st == "wait":
+            col.addWidget(text("Yanıt hazırlanıyor… Bütün videolara bakıldığı için biraz sürebilir.", "hint"))
+        elif st == "err":
+            col.addWidget(text(res, rich=True))
+            col.addWidget(text("Yeniden sorabilirsin.", "hint"))
+        else:
+            col.addWidget(text(res["text"], rich=True))
+            titles = {r["id"]: r["title"] for r in self.recs}
+            srcs = [s for s in res["sources"] if s["id"] in titles]  # silinen kayda bağlantı kalmasın
+            if srcs:
+                col.addWidget(QLabel("Dayandığı yerler", objectName="stepLbl", textFormat=Qt.PlainText))
+            elif res["found"]:
+                col.addWidget(text("Bu yanıt için dayanak gösterilemedi; videolardan kontrol et.", "hint"))
+            for s in srcs:
+                col.addWidget(self._hit(s["id"], s["t"], "" if s["t"] is None else fmt(s["t"]), titles[s["id"]]))
+        return card
+
+    def eventFilter(self, obj, e):
+        """Arama kutusunda Esc yazıyı siler, sonra odağı bırakır."""
+        if obj is self.query and e.type() == QEvent.KeyPress and e.key() == Qt.Key_Escape:
+            if self.query.text():
+                self.query.clear()
+            else:
+                self.setFocus()
+            return True
+        return super().eventFilter(obj, e)
 
     def _ask(self, rid: str | None) -> None:
         self.load(self.recs, rid)
@@ -991,7 +1298,7 @@ class LibraryPage(QWidget):
     def _row(self, r: dict) -> QFrame:
         row = QFrame(objectName="queueRow")
         row.setFixedHeight(self.ROW_H)
-        ok, asking, busy = r["status"] == "ok", r["id"] == self.confirm, r["id"] == self.busy_id
+        ok, asking, busy, live = r["status"] == "ok", r["id"] == self.confirm, r["id"] == self.busy_id, r["live"]
         title = ElidedLabel("libTitle")
         title.set_full(r["title"])
         head = QHBoxLayout()
@@ -1009,11 +1316,15 @@ class LibraryPage(QWidget):
                 first = row_btn("Özet" if ok else "Özet çıkar" if r["status"] == "skipped" else "Yeniden dene", r["title"])
                 first.clicked.connect(lambda: self.open_summary.emit(r))
                 head.addWidget(first)
-            op = row_btn("İzle", r["title"])
-            found = video_exists(r)
-            op.setEnabled(found)
-            op.setToolTip("Videoyu altyazısıyla izle" if found else "Video bulunamadı")
-            op.clicked.connect(lambda: self.open_video.emit(r))
+            if live:  # video yok: İzle yerine yazı
+                op = row_btn("Yazı", r["title"])
+                op.clicked.connect(lambda: self.open_text.emit(r))
+            else:
+                op = row_btn("İzle", r["title"])
+                found = video_exists(r)
+                op.setEnabled(found)
+                op.setToolTip("Videoyu altyazısıyla izle" if found else "Video bulunamadı")
+                op.clicked.connect(lambda: self.open_video.emit(r))
             head.addWidget(op)
             rm = row_btn("Kaydı sil", r["title"], "rowBtnMute")
             rm.setEnabled(not busy)
@@ -1024,10 +1335,11 @@ class LibraryPage(QWidget):
         meta = QHBoxLayout()
         meta.setSpacing(6)
         if asking:
-            meta.addWidget(QLabel("Yalnız özet ve altyazı kaydı silinir. Videoya dokunulmaz.", objectName="libMeta", textFormat=Qt.PlainText))
+            meta.addWidget(QLabel("Kaydın yazısı ve özeti silinir, geri alınamaz." if live else
+                                  "Yalnız özet ve altyazı kaydı silinir. Videoya dokunulmaz.", objectName="libMeta", textFormat=Qt.PlainText))
         else:
             n = len(r["chapters"])
-            bits = [date_text(r["created"]), dur_text(r["duration"])] + ([f"{n} bölüm"] if ok and n else [])
+            bits = ["Canlı kayıt" if live else date_text(r["created"]), dur_text(r["duration"])] + ([f"{n} bölüm"] if ok and n else [])
             if r["status"] == "skipped":
                 bits.append("Özet yok")
             meta.addWidget(QLabel(" · ".join(b for b in bits if b), objectName="libMeta", textFormat=Qt.PlainText))

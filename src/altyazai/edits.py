@@ -26,7 +26,8 @@ def edit_segment(rec_id: str, index: int, text: str) -> dict:
         return rec
     row[3] = text
     rec["edited"] = sorted({*(rec.get("edited") or []), index})
-    rec["edits_pending"] = True
+    if rec.get("source") != "live":  # canlı kayıtta yazılacak video yok
+        rec["edits_pending"] = True
     library.save(rec)
     return rec
 
@@ -34,6 +35,8 @@ def edit_segment(rec_id: str, index: int, text: str) -> dict:
 def apply_edits(rec_id: str) -> dict:
     """Kayıttaki metni mkv'nin Türkçe altyazı kanalına yazar. Hata olursa edits_pending kalır. Güncel kaydı döner."""
     rec = _load(rec_id)
+    if rec.get("source") == "live":
+        raise RuntimeError("Canlı kayıtta video yok, altyazı yazılacak dosya bulunmuyor.")
     mkv = Path(rec.get("path") or "")
     if not mkv.is_file():
         raise RuntimeError(f"Video dosyası bulunamadı: {mkv}")

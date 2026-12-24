@@ -535,3 +535,22 @@ def test_terms_saved_and_glossary_change_retranslates(env, monkeypatch, tmp_path
     P.run("https://x/v", env.cfg, quiet)
     assert asked == [1] and env.chunks[:3] == [12, 12, 6]
     assert L.load(P.record_id("https://x/v"))["terms"] == {"Line": "Line"}
+
+
+def test_retry_insights_live_record_writes_no_chapters(env, monkeypatch):
+    L.save({"id": "live-1", "source": "live", "path": "", "duration": 900.0, "status": "failed",
+            "segments": [[0, 1, "Hi.", "Selam."], [890, 900, "Bye.", ""]]})
+    monkeypatch.setattr(P.insights, "build", lambda *a: {"summary": "Özet", "chapters": [{"start": 0, "end": 900, "title": "A", "points": []}]})
+    monkeypatch.setattr(P, "write_chapters", lambda *a: pytest.fail("videosuz kayıt"))
+    monkeypatch.setattr(P, "media_info", lambda *a: pytest.fail("videosuz kayıt"))
+    rec = P.retry_insights("live-1", env.cfg, quiet)
+    assert rec["status"] == "ok" and rec["reason"] == "" and rec["source"] == "live" and L.load("live-1") == rec
+
+
+def test_prune_keeps_live_journals_and_embeddings(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, "cache_dir", lambda: tmp_path)
+    for name in ("live", "embed", "eski"):
+        (tmp_path / name).mkdir()
+        os.utime(tmp_path / name, (0, 0))
+    P._prune(tmp_path / "yeni")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["embed", "live"]

@@ -72,6 +72,7 @@ class Config:
     cookies_file: str = ""  # tarayıcıdan dışa aktarılmış cookies.txt (Netscape biçimi); doluysa cookies_browser yerine
     whisper_model: str = "large-v3-turbo"
     insights: bool = True  # bölümler + özet (3 dakikadan kısa videolarda ve şarkılarda yapılmaz)
+    live_save: bool = True  # canlı modun dökümü (yalnız metin) kütüphaneye kaydedilir
     theme: str = "system"  # "light" | "dark" | "system"
     out_dir: str = str(Path.home() / ("Movies" if sys.platform == "darwin" else "Videos") / "AltyazAI")
 

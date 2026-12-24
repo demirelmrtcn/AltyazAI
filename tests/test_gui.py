@@ -16,7 +16,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
 import altyazai  # noqa: E402
-from altyazai import config, gui, library, pipeline  # noqa: E402
+from altyazai import config, gui, library, live, pipeline  # noqa: E402
 from altyazai import gui_widgets  # noqa: E402
 from altyazai.gui_widgets import ElidedLabel  # noqa: E402
 
@@ -66,6 +66,8 @@ def env(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(config, "config_dir", lambda: tmp_path / "cfg")  # gerçek kullanıcı ayarına dokunma
     monkeypatch.setattr(library, "library_dir", lambda: tmp_path / "lib")  # ... ve gerçek kütüphanesine
+    monkeypatch.setattr(library, "cache_dir", lambda: tmp_path / "cache")  # ... canlı günlüklerine
+    monkeypatch.setattr(live, "cache_dir", lambda: tmp_path / "cache")
     monkeypatch.setattr(pipeline, "record_id", lambda s: "r" + "".join(c for c in s if c.isalnum()), raising=False)
     fake = Fake()
     monkeypatch.setattr(pipeline, "run", fake.run, raising=False)
