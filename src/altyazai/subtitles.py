@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -192,6 +193,15 @@ def split_all(segs: list[Segment]) -> list[Segment]:
     return fix_timing([p for s in segs for p in split_segment(s)])
 
 
+def cues(segments: list, lang: str) -> list[tuple[float, float, str, int]]:
+    """Kayıt satırlarından [start, end, en, tr] ("tr" | "en") oynatıcı altyazıları: (start, end, metin, satır no).
+    "tr" cue'ları split_all'ın mkv'ye yazdıklarıyla aynıdır; boş metinli satır cue vermez."""
+    col = {"en": 2, "tr": 3}[lang]
+    parts = [(p, i) for i, r in enumerate(segments) for p in split_segment(Segment(r[0], r[1], r[col]))]
+    timed = fix_timing([p for p, _ in parts])
+    return [(s.start, s.end, s.text, i) for s, (_, i) in zip(timed, parts) if s.text.strip()]
+
+
 _STREAM = re.compile(r"Stream #0:\d+\S*: (Video|Audio|Subtitle|Data|Attachment): (\w+)")
 _TO_SRT = {"mov_text", "webvtt", "text"}  # mkv'ye olduğu gibi girmeyen metin altyazıları srt'ye çevrilir
 
@@ -250,11 +260,15 @@ def _meta_file(chapters: list[dict], folder) -> str:
     return name
 
 
+_MKV_LOCK = threading.Lock()  # aynı mkv'yi yeniden yazan iki iş birbirinin değişikliğini ezmesin
+
+
 def write_chapters(mkv, chapters: list[dict]) -> None:
     """Var olan mkv'ye bölümleri -c copy ile yazar (tüm kanallar, dil ve varsayılan durumu aynen); geçici dosya + atomik değiştirme.
     Hata olursa mkv'ye dokunulmaz."""
     mkv = Path(mkv)
     meta = tmp = None
+    _MKV_LOCK.acquire()
     try:
         meta = _meta_file(chapters, mkv.parent)
         fd, tmp = tempfile.mkstemp(dir=mkv.parent, prefix=".altyazai-", suffix=".part")
@@ -265,9 +279,53 @@ def write_chapters(mkv, chapters: list[dict]) -> None:
             raise RuntimeError(f"ffmpeg bölümleri yazamadı: {r.stderr[-300:]}")
         os.replace(tmp, mkv)
     finally:
+        _MKV_LOCK.release()
         for f in (tmp, meta):
             if f:
                 Path(f).unlink(missing_ok=True)
+
+
+def _first_subtitle_is_ours(mkv) -> bool:
+    """İlk altyazı kanalı embed'in yazdığı mı (dil tur, başlık Türkçe)."""
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(mkv)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    for block in re.split(r"(?m)^(?=\s*Stream #)", r.stderr)[1:]:
+        m = _STREAM.search(block)
+        if m and m[1] == "Subtitle":
+            return "(tur)" in block.splitlines()[0] and bool(re.search(r"(?m)^\s*title\s*:\s*Türkçe\s*$", block))
+    return False
+
+
+def replace_subtitle(mkv, srt) -> None:
+    """embed'in ürettiği mkv'de ilk (Türkçe) altyazı kanalını srt ile değiştirir; diğer her şey -c copy ile aynen kalır.
+    Geçici dosya + atomik değiştirme; hata olursa mkv'ye dokunulmaz."""
+    mkv = Path(mkv)
+    tmp = None
+    with _MKV_LOCK:
+        try:
+            if not _first_subtitle_is_ours(mkv):
+                raise RuntimeError(f"'{mkv.name}' dosyasının ilk altyazı kanalı AltyazAI'nin Türkçe altyazısı değil ya da "
+                                   "dosya okunamadı; dosyaya dokunulmadı.")
+            count = len(_subtitle_codecs(mkv))
+            fd, tmp = tempfile.mkstemp(dir=mkv.parent, prefix=".altyazai-", suffix=".part")
+            os.close(fd)
+            cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(mkv), "-i", str(srt),
+                   "-map", "0", "-map", "-0:s", "-map", "1:0", "-map", "0:s", "-map", "-0:s:0",
+                   "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", "-c:s:0", "srt",
+                   "-disposition:s:0", "default", "-metadata:s:s:0", "language=tur", "-metadata:s:s:0", "title=Türkçe"]
+            cmd += [a for k in range(1, count) for a in (f"-disposition:s:{k}", "-default")]
+            r = subprocess.run([*cmd, "-f", "matroska", tmp], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode:
+                raise RuntimeError(f"ffmpeg altyazıyı güncelleyemedi: {r.stderr[-300:]}")
+            shutil.copymode(mkv, tmp)  # mkstemp 0600 açar
+            os.replace(tmp, mkv)
+        except PermissionError as e:
+            raise RuntimeError(f"'{mkv.name}' güncellenemedi: video başka bir programda açık. Kapatıp tekrar dene.") from e
+        except OSError as e:
+            raise RuntimeError(f"'{mkv.name}' güncellenemedi: {e}") from e
+        finally:
+            if tmp:
+                Path(tmp).unlink(missing_ok=True)
 
 
 def embed(video_path, srt_path, out_path, chapters: list[dict] | None = None) -> Path:

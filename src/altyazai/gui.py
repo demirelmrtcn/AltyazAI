@@ -25,16 +25,23 @@ from .overlay import Overlay
 MEDIA_FILTER = "Video ve ses dosyaları (" + " ".join(f"*.{e}" for e in sorted(MEDIA_EXTS)) + ");;Tüm dosyalar (*)"
 MAIN_SIZE, SETTINGS_SIZE, PAGE_SIZE = (720, 480), (720, 660), (720, 617)  # PAGE_SIZE: özet ve Videolarım
 SUMMARY_SIZE = (960, 720)  # özetin ilk boyutu (ekrana göre kısılır)
+PLAYER_SIZE = (1080, 720)
 RETRY_CLOSE_WAIT = 60  # sn: kapanırken özet denemesinin kendiliğinden bitmesi için azami bekleme
-PAGE_MAIN, PAGE_SETTINGS, PAGE_SUMMARY, PAGE_LIBRARY = range(4)
+PAGE_MAIN, PAGE_SETTINGS, PAGE_SUMMARY, PAGE_LIBRARY, PAGE_PLAYER = range(5)
 STEP_TITLES = ("Video indiriliyor", "Yazıya dökülüyor", "Türkçeye çevriliyor", "Altyazı gömülüyor")
 
 
 def open_folder(path: str) -> None:
-    if sys.platform == "win32":
-        os.startfile(path)
-    else:
-        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", path])
+    """Klasörü ya da dosyayı sistemin programında açar. Bizim Qt ayarlarımız (paketli sürümde QT_PLUGIN_PATH) açılan programa
+    geçmez: VLC gibi Qt kullananlar "could not find or load the Qt platform plugin" hatasıyla açılmıyordu."""
+    ours = {k: os.environ.pop(k) for k in list(os.environ) if k.upper().startswith(("QT_", "QML"))}
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", path])
+    finally:
+        os.environ.update(ours)
 
 
 def step_of(frac: float) -> int:
@@ -213,6 +220,24 @@ class AskWorker(QThread):
             self.failed.emit((str(e) or type(e).__name__)[:300])
 
 
+class ApplyWorker(QThread):
+    """Düzeltmeleri videoya yazar (edits.apply_edits): ffmpeg, saniyeler-dakika sürer."""
+
+    failed = Signal(str)
+
+    def __init__(self, rec_id: str):
+        super().__init__()
+        self.rec_id = rec_id
+
+    def run(self):
+        try:
+            from . import edits
+
+            edits.apply_edits(self.rec_id)
+        except Exception as e:
+            self.failed.emit((str(e) or type(e).__name__)[:300])
+
+
 def _summary_id(source: str) -> str:
     """Biten işin kütüphane kaydı özetliyse ya da özeti yeniden denenebilirse kimliği, yoksa boş."""
     from . import pipeline  # tembel: pipeline ağır modüller çeker
@@ -269,6 +294,10 @@ class MainWindow(QMainWindow):
         self._retry_res: tuple | None = None
         self._retry_err: dict[str, str] = {}  # kayıt kimliği -> son yeniden denemenin hatası (oturum boyunca)
         self._sum_from = PAGE_MAIN
+        self.player_page = None  # ilk izlemede kurulur: QtMultimedia açılışı yavaşlatmasın
+        self._play_from = PAGE_MAIN
+        self.writer: ApplyWorker | None = None  # düzeltmeleri videoya yazma (kuyruk ve özet denemesiyle yan yana çalışmaz)
+        self._write_id = self._write_err = ""
         self._prog_rec = ""  # ilerleme bloğundaki "Özet" bağlantısının kaydı
         self._expand_q: list[str] = []  # incelenmeyi bekleyen bağlantılar (sırayla, tek seferde biri)
         self._expand_res: tuple | None = None
@@ -332,7 +361,11 @@ class MainWindow(QMainWindow):
         self.shadow.setColor(QColor(r, g, b, a))
         self.prog.set_colors(t)
         self.drop.set_colors(t)
-        for sg in (self.seg, self.provider, self.theme_seg, self.insights_seg):
+        segs = [self.seg, self.provider, self.theme_seg, self.insights_seg]
+        if self.player_page:
+            self.player_page.apply_theme(t)
+            segs.append(self.player_page.seg)
+        for sg in segs:
             sg.set_shadow(not dark)
         self._link = t["link"]
         self._refresh_meta()
@@ -489,15 +522,18 @@ class MainWindow(QMainWindow):
             self.resize(self.width(), need)
 
     def _show_page(self, i: int):
+        if self.stack.currentIndex() == PAGE_PLAYER and i != PAGE_PLAYER and not self.player_page.leave():
+            return
         self.stack.setCurrentIndex(i)
         w, h = {PAGE_MAIN: MAIN_SIZE, PAGE_SETTINGS: SETTINGS_SIZE}.get(i, PAGE_SIZE)
         self.setMinimumSize(w, h)
-        if i == PAGE_SUMMARY:  # özet daha ferah açılır, ama ekrana sığar (en küçük boyutun altına inmez)
+        big = {PAGE_SUMMARY: SUMMARY_SIZE, PAGE_PLAYER: PLAYER_SIZE}.get(i)
+        if big:  # özet ve oynatıcı daha ferah açılır, ama ekrana sığar (en küçük boyutun altına inmez)
             a, fr = self.screen().availableGeometry(), self.frameSize() - self.size()
-            w, h = max(w, min(SUMMARY_SIZE[0], a.width() - fr.width())), max(h, min(SUMMARY_SIZE[1], a.height() - fr.height()))
+            w, h = max(w, min(big[0], a.width() - fr.width())), max(h, min(big[1], a.height() - fr.height()))
         if not self.isMaximized():  # kullanıcının ekranı kaplayan penceresine dokunma
             self.resize(w, h)
-            if i == PAGE_SUMMARY and not self.isFullScreen():  # büyüyen pencere ekran dışına taşmasın
+            if big and not self.isFullScreen():  # büyüyen pencere ekran dışına taşmasın
                 g = self.frameGeometry()
                 self.move(max(a.left(), min(g.x(), a.right() + 1 - g.width())), max(a.top(), min(g.y(), a.bottom() + 1 - g.height())))
         if i == PAGE_MAIN:
@@ -508,7 +544,7 @@ class MainWindow(QMainWindow):
                 self._load_settings()
             elif i == PAGE_LIBRARY:
                 self._load_library()
-            self.centralWidget().setFocus()
+            (self.player_page if i == PAGE_PLAYER else self.centralWidget()).setFocus()
 
     def _settings_page(self) -> QWidget:
         w = QWidget()
@@ -774,7 +810,7 @@ class MainWindow(QMainWindow):
     def _pump(self):
         """Sıradaki bekleyen işi başlatır (tek seferde bir iş; ayarlar şimdi okunur)."""
         job = self.q.next_waiting()
-        if self.worker or self.retrier or self.asker or not job or self._closing:  # özet denemesi ya da soru sürerken kuyruk bekler (aynı model)
+        if self.worker or self.retrier or self.asker or self.writer or not job or self._closing:  # özet denemesi, soru (aynı model) ya da videoya yazma sürerken kuyruk bekler
             return
         job.state, self.cur = "run", job
         self._fail_msg = ""
@@ -858,6 +894,7 @@ class MainWindow(QMainWindow):
         sp, lp = self.sum_page, self.lib_page
         sp.back.connect(lambda: self._show_page(self._sum_from))
         sp.open_video.connect(lambda: self._open_video(sp.rec))
+        sp.watch.connect(lambda t: self._open_video(sp.rec, t))
         sp.retry.connect(lambda: self._start_retry(sp.rec["id"]))
         sp.ask.connect(self._start_ask)
         lp.back.connect(lambda: self._show_page(PAGE_MAIN))
@@ -896,19 +933,88 @@ class MainWindow(QMainWindow):
         self.lib_page.busy_id = self._retry_id if self.retrier else ""
         self.lib_page.load(recs, confirm)
 
-    def _open_video(self, rec: dict | None):
-        path = rec["path"] if rec else ""
+    def _open_video(self, rec: dict | None, at: float | None = None):
+        """Videoyu uygulama içi oynatıcıda açar (at: başlanacak saniye)."""
         if not rec or not video_exists(rec):  # path dış veri: yalnız var olan video/ses dosyası açılır
             return self._error("Video bulunamadı.")
+        if self._remaking(rec["id"]):  # açık dosyanın üstüne Windows yazdırmaz: bölümler ya da yeni altyazı videoya giremezdi
+            return self._error("Bu video şu anda işleniyor. Bitince izleyebilirsin.")
+        if not self.player_page:
+            from .gui_player import PlayerPage
+
+            self.player_page = p = PlayerPage()
+            self.stack.addWidget(p)
+            p.back.connect(lambda: self._show_page(self._play_from))
+            p.open_system.connect(lambda: self._open_system(p.rec))
+            p.write.connect(self._start_write)
+            self._apply_theme()
+        self._play_from = self.stack.currentIndex()
+        self.player_page.writing_id = self._write_id if self.writer else ""
+        self.player_page.load(rec, at)
+        self._sync_player()
+        self._show_page(PAGE_PLAYER)
+
+    def _remaking(self, rec_id: str) -> bool:
+        """Bu kaydın videosu şimdi yeniden yazılacak mı (özet denemesi ya da kuyruktaki aynı video)."""
+        if self.retrier and self._retry_id == rec_id:
+            return True
+        if not (self.worker and self.cur):
+            return False
+        from . import pipeline
+
         try:
-            open_folder(path)  # dosyayı sistemin varsayılan oynatıcısında açar
+            return pipeline.record_id(self.cur.source) == rec_id
+        except OSError:  # kaynak dosya bu arada silindi
+            return False
+
+    def _open_system(self, rec: dict | None):
+        if not rec or not video_exists(rec):
+            return self._error("Video bulunamadı.")
+        try:
+            open_folder(rec["path"])  # dosyayı sistemin varsayılan oynatıcısında açar
         except OSError as e:
             self._error(f"Video açılamadı: {e}")
+
+    # ---------- düzeltmeleri videoya yazma ----------
+    def _sync_player(self):
+        p = self.player_page
+        if not p or not p.rec:
+            return
+        rid = p.rec["id"]
+        write = ("Başka bir videoya yazılıyor." if self.writer and self._write_id != rid else
+                 "Altyazı kuyruğu çalışırken videoya yazılamaz." if self.worker else
+                 "Özet hazırlanırken videoya yazılamaz." if self.retrier else "")
+        edit = ("Videoya yazılırken düzeltilemez." if self.writer and self._write_id == rid else
+                "Bu video işlenirken düzeltilemez." if self._remaking(rid) else "")
+        p.set_block(write, edit)
+
+    def _start_write(self):
+        p = self.player_page
+        if self.writer or self.worker or self.retrier or self._closing or not p.rec:
+            return
+        self._write_id, self._write_err = p.rec["id"], ""
+        self.writer = w = ApplyWorker(self._write_id)
+        w.failed.connect(lambda msg: setattr(self, "_write_err", msg))
+        w.finished.connect(self._write_finished)
+        p.begin_write()  # Windows açık dosyanın üstüne yazdırmaz: önce bırak
+        w.start()
+        self._sync_retry()
+
+    def _write_finished(self):
+        if self._closing or not self.writer:  # kapatma sorusu açık: sonuç "Hayır"da işlenir
+            return
+        self.writer.wait()
+        self.writer = None
+        self.player_page.write_done(self._write_id, self._write_err, self.stack.currentIndex() == PAGE_PLAYER)
+        self._sync_retry()
+        self._pump()
 
     def _delete_rec(self, rec_id: str):
         """Yalnız kayıt JSON'u silinir. Özeti hazırlanan kayıt silinmez: iş bitince kaydı yeniden yazardı."""
         if self.retrier and self._retry_id == rec_id:
             return
+        if self.writer and self._write_id == rec_id:
+            return self._error("Düzeltmeler videoya yazılırken kayıt silinemez.")
         try:
             library.delete(rec_id)
         except (OSError, ValueError) as e:
@@ -926,9 +1032,12 @@ class MainWindow(QMainWindow):
             state, note = "block", "Soru yanıtlanırken yeniden denenemez."
         elif self.worker:
             state, note = "block", "Altyazı kuyruğu çalışırken yeniden denenemez."
+        elif self.writer:
+            state, note = "block", "Videoya yazılırken yeniden denenemez."
         else:
             state, note = "", ""
         self.sum_page.set_retry(state, note)
+        self._sync_player()
 
     def _sync_ask(self):
         """Özet sayfasındaki soru kutusu: kuyruk, özet denemesi, canlı mod ya da başka soru sürerken kapalı (neden gösterilir)."""
@@ -972,7 +1081,7 @@ class MainWindow(QMainWindow):
         self._pump()
 
     def _start_retry(self, rec_id: str):
-        if self.retrier or self.worker or self.asker or self._closing:
+        if self.retrier or self.worker or self.asker or self.writer or self._closing:
             return
         self._retry_id, self._retry_res = rec_id, None
         self.retrier = w = InsightsWorker(rec_id, self.cfg)
@@ -1036,11 +1145,15 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, e):
-        if self.worker or self.expander or self.retrier or self.q.next_waiting() or self._expand_q:
+        if self.player_page and not self.player_page.confirm_discard():
+            return e.ignore()
+        if self.worker or self.expander or self.retrier or self.writer or self.q.next_waiting() or self._expand_q:
             self._closing = True  # soru açıkken yeni iş/inceleme başlamasın
+            only_write = not (self.worker or self.expander or self.retrier or self.q.next_waiting() or self._expand_q)
             only_retry = not (self.worker or self.expander or self.q.next_waiting() or self._expand_q)
             if QMessageBox.question(
                 self, "AltyazAI",
+                "Düzeltmeler videoya yazılıyor. Yazma bitince program kapanır. Kapatılsın mı?" if only_write else
                 "Özet hazırlanıyor. Kapatırsanız durdurulur; sonra yeniden deneyebilirsiniz. Kapatılsın mı?" if only_retry else
                 "Yarım kalan iş var. Kapatırsanız durdurulur; aynı video yeniden eklenince kaldığı yerden sürer. Kapatılsın mı?",
             ) != QMessageBox.Yes:
@@ -1049,6 +1162,8 @@ class MainWindow(QMainWindow):
                     self._expand_finished()
                 if self.retrier and not self.retrier.isRunning():
                     self._retry_finished()
+                if self.writer and not self.writer.isRunning():
+                    self._write_finished()
                 if self.asker and not self.asker.isRunning():
                     self._ask_finished()
                 self._pump()
@@ -1056,6 +1171,14 @@ class MainWindow(QMainWindow):
                 return e.ignore()
         self._closing = True  # kuyruktaki geç olaylar yeni iş başlatmasın
         self._expand_q.clear()
+        if self.player_page:
+            self.player_page.release()
+        if self.writer:  # ffmpeg videoyu yazıyor: asla sonlandırma, bitmesini bekle
+            self.writer.blockSignals(True)
+            self.hide()
+            while self.writer.isRunning():
+                self.writer.wait(50)
+                QApplication.processEvents()
         for t in [t for t in (self.worker, self.expander, self.retrier, self.asker) if t]:  # liste soru sonrası yeniden alınır
             t.blockSignals(True)  # geç gelen sinyal yok edilmiş pencereye ulaşmasın
             if t is self.retrier:  # ffmpeg bölüm yazıyor olabilir: terminate büyük geçici dosya bırakır; pencere gizli, olaylar işlenerek beklenir

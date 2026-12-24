@@ -100,12 +100,18 @@ def _retry(fn, progress):
             time.sleep(2)
 
 
+# Qt oynatıcısı AV1 donanımı olmayan makinede siyah görüntü verir: aynı çözünürlükte AV1 dışı seçilir (yalnız AV1 varsa o iner)
+FORMAT = "bv*[height<=1080]+ba[language^=en]/bv*[height<=1080]+ba/b[height<=1080]/b"
+FORMAT_SORT = ["lang", "quality", "res", "fps", "hdr:12", "vcodec:vp9.2", "source"]  # codec source'tan önce: "1080p Premium" AV1 (source 99) öne geçmesin
+
+
 def _download(url: str, out_dir: Path, progress, cfg: Config) -> tuple[Path, Path | None]:
     import yt_dlp
 
     hook = _download_hook(progress)
     opts = _ydl_base(cfg) | {
-        "format": "bv*[height<=1080]+ba[language^=en]/bv*[height<=1080]+ba/b[height<=1080]/b",
+        "format": FORMAT,
+        "format_sort": FORMAT_SORT,
         "merge_output_format": "mkv",
         "outtmpl": str(out_dir / "%(title).120B [%(id)s].%(ext)s"),
         "ffmpeg_location": ffmpeg_exe(),
@@ -346,6 +352,14 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
     progress("Uzun altyazılar kısaltılıyor", 0.75)
     tr = shorten(texts, tr, [max(s.end - s.start, 0.5) for s in segs], cfg,
                  lambda done, n: progress(f"Kısaltılıyor: {done} / {n}", 0.75 + 0.07 * done / n))
+    edited: dict[int, str] = {}  # yeniden işlemede elle düzeltilen satırlar korunur (İngilizce metin aynıysa)
+    try:
+        old = library.load(job.name)
+        if old and [r[2] for r in old["segments"]] == texts:
+            edited = {i: str(old["segments"][i][3]) for i in old.get("edited") or [] if isinstance(i, int) and 0 <= i < len(texts)}
+    except (KeyError, TypeError, IndexError):  # bozuk eski kayıt: yeni çeviri kullanılır
+        pass
+    tr = [edited.get(i, t) for i, t in enumerate(tr)]
     srt = job / "tr.srt"
     write_srt(split_all([Segment(s.start, s.end, t) for s, t in zip(segs, tr)]), srt)
 
@@ -368,6 +382,8 @@ def process(video: Path, vtt: Path | None, cfg: Config, progress: Callable[[str,
     if rec is not None:
         rec |= {"duration": duration, "segments": [[s.start, s.end, s.text, t] for s, t in zip(segs, tr)],
                 "model": keep_model or f"{cfg.provider}:{model}", "source_chapters": source, "source_chapters_kind": kind, **res}
+        if edited:
+            rec["edited"] = sorted(edited)
     if kind == "local":
         mine = []  # videonun kendi bölümleri olduğu gibi geçer
     elif res["status"] == "ok":
@@ -410,6 +426,9 @@ def retry_insights(rec_id: str, cfg: Config, progress: Callable[[str, float], No
             write_chapters(mkv, [{k: c[k] for k in ("start", "end", "title")} for c in res["chapters"]])
         except (RuntimeError, OSError) as e:  # mkv'ye dokunulmadı; özet yine de kaydedilir
             rec["reason"] = f"Bölümler videoya yazılamadı: {e}"[:300]
+    fresh = library.load(rec_id)  # dakikalar geçti: arada yapılan düzeltmeler ezilmesin, yalnız özetin alanları yazılır
+    if fresh:
+        rec = fresh | {k: rec[k] for k in ("status", "reason", "model", *res)}
     library.save(rec)
     return rec
 

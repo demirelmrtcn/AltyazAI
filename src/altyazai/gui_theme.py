@@ -31,6 +31,13 @@ ICONS = {
     "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     "library": '<rect x="3" y="4" width="18" height="6" rx="3"/><rect x="3" y="14" width="18" height="6" rx="3"/>',
     "chevron-right": '<path d="M9 6l6 6-6 6"/>',
+    "play": '<path d="M8 5l11 7-11 7z"/>',
+    "pause": '<path d="M8 5v14M16 5v14"/>',
+    "back10": '<path d="M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5"/><g stroke-width="1.6"><path d="M8.5 10l1.5-1v6"/><rect x="12.5" y="9" width="3.5" height="6" rx="1.7"/></g>',
+    "fwd10": '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/><g stroke-width="1.6"><path d="M8 10l1.5-1v6"/><rect x="12" y="9" width="3.5" height="6" rx="1.7"/></g>',
+    "expand": '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
+    "shrink": '<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/>',
+    "volume": '<path d="M4 9h4l5-4v14l-5-4H4zM17 8.5a5 5 0 0 1 0 7"/>',
 }
 CUR = {"t": LIGHT}  # çizim widget'ları (zaman çizgisi, bölüm listesi) bu belirteçleri okur; MainWindow tema değişince günceller
 
@@ -162,6 +169,25 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: tran
 QListWidget#chapters {{ background: transparent; border: 0; outline: 0; }}
 QScrollArea#pane {{ background: transparent; border: 0; }}
 #paneBody {{ background: transparent; }}
+/* zaman damgası ve oynatıcı */
+#stamp {{ font-family: 'JetBrains Mono'; font-size: 12px; background: transparent; color: {t['link']}; border-radius: 6px; padding: 0; }}
+#stamp:hover {{ background: {t['hover']}; color: {t['link_hover']}; }}
+#playBtn {{ background: {t['primary']}; border-radius: 22px; }}
+#playBtn:focus {{ border: 2px solid {t['focus']}; }}
+#notice {{ background: #000000; color: #d1d5db; padding: 0 32px; }}
+#subPanel {{ background: #000000; border: 0; }}
+#subTr {{ color: #ffffff; font-size: 18px; }}
+#subEn {{ color: #9ca3af; font-size: 14px; }}
+#subTr[full="true"] {{ font-size: 30px; }}
+#subEn[full="true"] {{ font-size: 21px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {t['track']}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {t['bar']}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 10px; height: 10px; margin: -5px 0; border-radius: 7px; background: {t['bar']}; border: 2px solid {t['bar']}; }}
+QSlider::handle:horizontal:focus {{ border: 2px solid {t['text']}; }}
+QPlainTextEdit {{ border-radius: 10px; border: 1px solid {t['border']}; padding: 4px; background: {t['surface']}; color: {t['text']};
+    selection-background-color: {t['bar']}; selection-color: {t['primary_text']}; }}
+QPlainTextEdit:focus {{ border: 1px solid {t['focus']}; }}
+#edSource {{ background: {t['bg']}; color: {t['muted']}; }}
 QComboBox::drop-down {{ border: 0; width: 24px; }}
 QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}
 QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border']};

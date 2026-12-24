@@ -76,6 +76,7 @@ def env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
     monkeypatch.setattr(gui.MainWindow, "_error", lambda self, msg: dialogs.errors.append(msg))
+    monkeypatch.setattr(gui, "open_folder", lambda path: None)  # testte gerçek program (VLC, Gezgin) açılmasın
     win = gui.MainWindow()
     win.show()
     yield SimpleNamespace(win=win, fake=fake, dialogs=dialogs, app=app, tmp=tmp_path)
@@ -938,9 +939,9 @@ def test_missing_video_disables_open(env, monkeypatch):
     library.save(mkrec("r2", path=str(env.tmp / "yok.mkv"), created="2026-12-01T00:00:00"))
     w._show_page(gui.PAGE_LIBRARY)
     settle()
-    a, b = btns(w.lib_page, "Videoyu aç")
+    a, b = btns(w.lib_page, "İzle")
     assert a.isEnabled() and not b.isEnabled() and b.toolTip() == "Video bulunamadı"
-    a.click()
+    w._open_system(gui_summary.clean(library.load("r1")))
     assert opened == [str(f)]
     w._open_rec("r2", gui.PAGE_LIBRARY)
     assert not w.sum_page.open_btn.isEnabled()
@@ -1035,12 +1036,23 @@ def test_open_video_only_media_files(env, monkeypatch):
     library.save(mkrec("r2", path=str(good), created="2026-12-01T00:00:00"))
     w._show_page(gui.PAGE_LIBRARY)
     settle()
-    a, b = btns(w.lib_page, "Videoyu aç")
+    a, b = btns(w.lib_page, "İzle")
     assert not a.isEnabled() and b.isEnabled()
     w._open_video(gui_summary.clean(library.load("r1")))
     assert opened == [] and env.dialogs.errors == ["Video bulunamadı."]
-    w._open_video(gui_summary.clean(library.load("r2")))
+    w._open_system(gui_summary.clean(library.load("r2")))
     assert opened == [str(good)]
+
+
+def test_open_folder_hides_our_qt_settings(monkeypatch):
+    """Açılan program (ör. VLC) bizim Qt ayarlarımızı devralmaz; sonra ayarlar geri gelir."""
+    monkeypatch.setenv("QT_PLUGIN_PATH", "bizim")
+    seen = []
+    note = lambda *a, **k: seen.append([k for k in os.environ if k.upper().startswith(("QT_", "QML"))])  # noqa: E731
+    monkeypatch.setattr(gui.os, "startfile", note, raising=False)
+    monkeypatch.setattr(gui.subprocess, "run", note)
+    gui.open_folder("v.mkv")
+    assert seen == [[]] and os.environ["QT_PLUGIN_PATH"] == "bizim" and os.environ["QT_QPA_PLATFORM"] == "offscreen"
 
 
 def test_tooltips_escape_external_text(env):
@@ -1121,6 +1133,15 @@ def _open(w, rec):
     w._open_summary(rec, gui.PAGE_MAIN)
 
 
+def _videorec(env, **kw):
+    """Video dosyası duran kayıt: zaman damgaları bağlantı olur. Oynatıcı açılmaz, istenen an toplanır."""
+    f = env.tmp / "var.mkv"
+    f.write_bytes(b"0")
+    seen = []
+    env.win._open_video = lambda rec, at=None: seen.append((rec["id"], at))
+    return mkrec(path=str(f), **kw), seen
+
+
 def _ask(w, q="Ne anlatıyor?"):
     w.sum_page.edit.setText(q)
     w.sum_page.ask_btn.click()
@@ -1156,7 +1177,7 @@ def test_ask_box_works_in_narrow_mode(env, ask, monkeypatch):
 
 def test_answer_waits_then_shows_text_escaped_with_sources(env, ask):
     w = env.win
-    _open(w, mkrec(n=3))
+    _open(w, _videorec(env, n=3)[0])
     p = w.sum_page
     _ask(w)
     wait_until(lambda: ask.calls)
@@ -1171,38 +1192,47 @@ def test_answer_waits_then_shows_text_escaped_with_sources(env, ask):
     ans = [lb for lb in body.findChildren(gui_summary.QLabel) if "Yanıt" in lb.text() and "metni" in lb.text()][0]
     assert ans.textFormat() == Qt.RichText and "&lt;b&gt;metni&lt;/b&gt;" in ans.text()  # HTML yorumlanmaz
     assert "Dayandığı yerler" in texts() and "Birinci cümle." in texts() and p.edit.text() == ""
-    assert [b.text() for b in body.findChildren(QPushButton)] == ["1:45"]  # 999 sn hiçbir bölümde değil: düz metin
-    assert "0:00" not in texts() and "16:39" in texts()
+    assert [b.text() for b in body.findChildren(QPushButton)] == ["1:45", "16:39"]
 
 
-def test_source_click_opens_chapter_and_back_to_answer(env, ask):
+def test_source_click_opens_player_at_that_second(env, ask):
     w = env.win
     ask.gate.set()
-    _open(w, mkrec(n=3))
+    rec, seen = _videorec(env, n=3)
+    _open(w, rec)
     p = w.sum_page
     _ask(w)
     wait_until(lambda: p.ans and p.ans["state"] == "ok")
     settle()
-    p.detail.body.findChildren(QPushButton)[0].click()  # 105 sn -> Bölüm 2
-    assert p.sel == 1 and not p.showing and p.lst.currentRow() == 2 and p.ans_btn.isVisible()
-    assert p.detail.step_lbl.text() == "Bölüm 2 / 3"
-    p.ans_btn.click()
-    assert p.showing and not p.ans_btn.isVisible() and p.lst.currentRow() == -1 and p.sel is None
-    assert p.detail.step_lbl.text() == "Yanıt"
+    p.detail.body.findChildren(QPushButton)[0].click()
+    assert seen == [("r1", 105.0)] and p.showing
 
 
 def test_source_button_is_keyboard_reachable(env, ask):
     w = env.win
     ask.gate.set()
-    _open(w, mkrec(n=3))
+    rec, seen = _videorec(env, n=3)
+    _open(w, rec)
     _ask(w)
     p = w.sum_page
     wait_until(lambda: p.ans and p.ans["state"] == "ok")
     settle()
     b = p.detail.body.findChildren(QPushButton)[0]
-    assert b.focusPolicy() & Qt.TabFocus and "Bölüm 2" in b.accessibleName()
+    assert b.focusPolicy() & Qt.TabFocus and "Birinci cümle." in b.accessibleName()
     QTest.keyClick(b, Qt.Key_Space)
-    assert p.sel == 1
+    assert seen == [("r1", 105.0)]
+
+
+def test_sources_are_plain_text_without_video(env, ask):
+    w = env.win
+    ask.gate.set()
+    _open(w, mkrec(n=3))
+    _ask(w)
+    p = w.sum_page
+    wait_until(lambda: p.ans and p.ans["state"] == "ok")
+    settle()
+    assert not p.detail.body.findChildren(QPushButton)
+    assert "1:45" in [lb.text() for lb in p.detail.body.findChildren(gui_summary.QLabel)]
 
 
 def test_list_click_always_opens_even_when_row_is_current(env, ask):

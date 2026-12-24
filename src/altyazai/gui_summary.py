@@ -132,14 +132,6 @@ def slices(durs: list[float], width: float, gap: float, minw: float) -> list[tup
     return out
 
 
-def chapter_at(chs: list[dict], t: float) -> int | None:
-    """t anını içeren bölümün sırası (son bölümün bitişi de içinde); yoksa None."""
-    for i, c in enumerate(chs):
-        if c["start"] <= t < c["end"] or (i == len(chs) - 1 and c["start"] < c["end"] == t):
-            return i
-    return None
-
-
 def alpha(c: str, a: float) -> QColor:
     q = QColor(c)
     q.setAlphaF(a)
@@ -442,7 +434,7 @@ class DetailPane(QFrame):
     """Sağ bölme: seçili bölümün ana noktaları; seçim yoksa genel özet. Dar pencerede üstünde ‹ 6 / 12 › adımlayıcı."""
 
     step = Signal(int)
-    goto = Signal(float)  # yanıtın kaynağına tıklandı: bu an
+    watch = Signal(float)  # zaman damgasına tıklandı: videoyu bu andan izle
 
     def __init__(self):
         super().__init__(objectName="card")
@@ -541,7 +533,7 @@ class DetailPane(QFrame):
 
     def _add_answer(self, r: dict, a: dict) -> None:
         """a: {"q", "state": "wait"|"ok"|"err", "res"}; res ok iken {"text", "sources": [{"t", "text"}]}, err iken metin."""
-        chs, st, res = r["chapters"], a["state"], a["res"]
+        st, res = a["state"], a["res"]
         self._last = self._text(a["q"], "askQ")
         self.v.addWidget(self._last)
         if st == "wait":
@@ -562,17 +554,10 @@ class DetailPane(QFrame):
                 h = QHBoxLayout(row)
                 h.setContentsMargins(0, 0, 0, 0)
                 h.setSpacing(6)
-                k = chapter_at(chs, s["t"])
-                if k is None:  # bu ana düşen bölüm yok: düz metin
-                    tl = QLabel(fmt(s["t"]), objectName="mono", textFormat=Qt.PlainText)
+                tl = self._stamp(r, s["t"], f"Kaynak {fmt(s['t'])}: {s['text']}")
+                if isinstance(tl, QLabel):
                     tl.setContentsMargins(0, 5, 0, 0)
                     tl.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
-                else:
-                    tl = QPushButton(fmt(s["t"]), objectName="rowBtn")
-                    tl.setCursor(Qt.PointingHandCursor)
-                    tl.setAccessibleName(f"Kaynak {fmt(s['t'])}: {chs[k]['title']}")
-                    tl.setToolTip(tip(f"Bölümü aç: {chs[k]['title']}"))
-                    tl.clicked.connect(lambda _=False, t=s["t"]: self.goto.emit(t))
                 tl.setFixedSize(tw, 28)
                 h.addWidget(tl, 0, Qt.AlignTop)
                 lb = self._text(s["text"])
@@ -580,24 +565,42 @@ class DetailPane(QFrame):
                 h.addWidget(lb, 1)
                 self.v.addWidget(row)
 
+    def _stamp(self, r: dict, t: float, label: str) -> QWidget:
+        """Zaman damgası: video duruyorsa oradan izleten bağlantı düğmesi, yoksa düz metin."""
+        if not video_exists(r):
+            return QLabel(fmt(t), objectName="mono", textFormat=Qt.PlainText)
+        b = QPushButton(fmt(t), objectName="stamp")
+        b.setCursor(Qt.PointingHandCursor)
+        b.setAccessibleName(label)
+        b.setToolTip(f"{fmt(t)} anından izle")
+        b.clicked.connect(lambda _=False: self.watch.emit(t))
+        return b
+
     def show_chapter(self, r: dict, i: int) -> None:
         self._clear()
         c, n = r["chapters"][i], len(r["chapters"])
         self.v.addWidget(caption(f"BÖLÜM {i + 1} / {n}"))
         self.v.addWidget(self._text(c["title"], "stepTitle"))
         self.v.addWidget(QLabel(f'{fmt(c["start"])} – {fmt(c["end"])} · {dur_text(c["end"] - c["start"])}', objectName="mono", textFormat=Qt.PlainText))
+        if video_exists(r):
+            see = row_btn("Bu bölümü izle", c["title"])
+            see.clicked.connect(lambda _=False: self.watch.emit(c["start"]))
+            self.v.addWidget(see, 0, Qt.AlignLeft)
         self.v.addSpacing(2)
-        tw = 40 if r["duration"] < 3600 else 54
+        tw = 48 if r["duration"] < 3600 else 64
         for p in c["points"]:
             row = QWidget()
             h = QHBoxLayout(row)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(10)
-            tl = QLabel(fmt(p["t"]), objectName="mono", textFormat=Qt.PlainText)
+            tl = self._stamp(r, p["t"], f"{fmt(p['t'])} anından izle: {p['text']}")
             tl.setFixedWidth(tw)
-            tl.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-            tl.setContentsMargins(0, 3, 0, 0)
-            h.addWidget(tl)
+            if isinstance(tl, QLabel):
+                tl.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+                tl.setContentsMargins(0, 3, 0, 0)
+            else:
+                tl.setFixedHeight(24)
+            h.addWidget(tl, 0, Qt.AlignTop)
             h.addWidget(self._text(p["text"]), 1)
             self.v.addWidget(row)
         self.v.addStretch()
@@ -611,6 +614,7 @@ class DetailPane(QFrame):
 class SummaryPage(QWidget):
     back = Signal()
     open_video = Signal()
+    watch = Signal(float)
     retry = Signal()
     ask = Signal(str)
     NARROW = 600  # bunun altında sol liste gizlenir, sağ bölmede adımlayıcı çıkar
@@ -626,7 +630,7 @@ class SummaryPage(QWidget):
         self.back_btn = icon_btn("Geri")
         self.back_btn.clicked.connect(self.back)
         self.title = ElidedLabel("h1s")
-        self.open_btn = QPushButton("Videoyu aç", objectName="ghost")
+        self.open_btn = QPushButton("İzle", objectName="ghost")
         self.open_btn.setFixedHeight(40)
         self.open_btn.setCursor(Qt.PointingHandCursor)
         self.open_btn.clicked.connect(self.open_video)
@@ -642,7 +646,7 @@ class SummaryPage(QWidget):
         self.tl.picked.connect(self.pick)
         self.lst.picked.connect(self.pick)
         self.detail.step.connect(lambda d: self.pick(self._step(d)))
-        self.detail.goto.connect(lambda t: self.pick(chapter_at(self.rec["chapters"], t)))
+        self.detail.watch.connect(self.watch)
         self.cap = caption("")
         self.end_lbl = QLabel(objectName="mono", textFormat=Qt.PlainText)
         cap_row = QHBoxLayout()
@@ -752,7 +756,7 @@ class SummaryPage(QWidget):
         self.title.set_full(r["title"])
         ok = video_exists(r)
         self.open_btn.setEnabled(ok)
-        self.open_btn.setToolTip("Videoyu sistem oynatıcısında açar" if ok else "Video bulunamadı")
+        self.open_btn.setToolTip("Videoyu altyazısıyla izle" if ok else "Video bulunamadı")
         if r["status"] == "ok":
             self.views.setCurrentIndex(0)
             chs = r["chapters"]
@@ -993,10 +997,10 @@ class LibraryPage(QWidget):
                 first = row_btn("Özet" if ok else "Özet çıkar" if r["status"] == "skipped" else "Yeniden dene", r["title"])
                 first.clicked.connect(lambda: self.open_summary.emit(r))
                 head.addWidget(first)
-            op = row_btn("Videoyu aç", r["title"])
+            op = row_btn("İzle", r["title"])
             found = video_exists(r)
             op.setEnabled(found)
-            op.setToolTip("Videoyu sistem oynatıcısında açar" if found else "Video bulunamadı")
+            op.setToolTip("Videoyu altyazısıyla izle" if found else "Video bulunamadı")
             op.clicked.connect(lambda: self.open_video.emit(r))
             head.addWidget(op)
             rm = row_btn("Kaydı sil", r["title"], "rowBtnMute")

@@ -93,7 +93,7 @@ Windows'ta `.venv\Scripts\altyazai-gui.exe` uygulamayı konsol penceresi olmadan
 </tr>
 <tr>
 <td valign="top"><b>Bölümler ve özet al</b><br>Uzun videolara bölümler, kısa bir özet ve her bölümün ana noktaları çıkarılır. Okumak için zaman çizgisinden ya da listeden bir bölüm seç.</td>
-<td valign="top"><b>Videolarını yeniden bul</b><br>"Videolarım", işlediğin her videoyu listeler. Özetini aç, videoyu oynat ya da kaydı sil.</td>
+<td valign="top"><b>Videolarını yeniden bul</b><br>"Videolarım", işlediğin her videoyu listeler. Özetini aç, videoyu izle ya da kaydı sil.</td>
 </tr>
 <tr>
 <td width="50%" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/live-dark.png"><img src="docs/images/live-light.png" alt="Canlı mod" width="400"></picture></td>
@@ -106,7 +106,9 @@ Windows'ta `.venv\Scripts\altyazai-gui.exe` uygulamayı konsol penceresi olmadan
 </table>
 
 - **Tek temiz dosya.** Türkçe altyazısı açılıp kapatılabilen tek bir `.mkv` alırsın. Video ve ses yeniden kodlanmaz. Bölümler aynı dosyanın içine yazılır, özet uygulamanın kendi kütüphanesinde durur: videonun yanına başka dosya konmaz.
-- **Videoya soru sor.** Özetin altındaki kutuya sorunu yaz. Dayandığı dakikalarla birlikte kısa bir Türkçe yanıt alırsın; dakikaya tıklayınca o bölüm açılır.
+- **Uygulamada izle.** Yanında tıklanabilir altyazı listesi, istersen altında İngilizcesi. Özetteki ve yanıtlardaki dakikalar videoyu o andan açar.
+- **Altyazıyı düzelt.** Yanlış satırı izlerken düzelt, "Videoya yaz" de; video yeniden kodlanmaz.
+- **Videoya soru sor.** Özetin altındaki kutuya sorunu yaz. Dayandığı dakikalarla birlikte kısa bir Türkçe yanıt alırsın; dakikaya tıklayınca video o andan oynar.
 - **Kaldığı yerden sürer.** İş yarıda kesilirse aynı kaynağı yeniden çalıştır; biten son adımdan devam eder.
 - **Şarkılar.** Konuşma bulunamazsa uygulama şarkı sözlerini ayrıca arar.
 
@@ -163,6 +165,17 @@ Bir kaynak hata verirse diğerleri yine işlenir ve çıkış kodu 1 olur.
 | Windows | `%LOCALAPPDATA%\AltyazAI\kutuphane` |
 | macOS | `~/Library/Application Support/AltyazAI/kutuphane` |
 | Linux | `$XDG_DATA_HOME/AltyazAI/kutuphane` (varsayılan `~/.local/share/AltyazAI/kutuphane`) |
+
+</details>
+
+<details>
+<summary><b>▶️ İzleme ve düzeltme</b></summary>
+
+- **Açmak.** "Videolarım"da ya da özette "İzle"ye bas.
+- **Altyazı.** Türkçe, iki dil ya da kapalı. Listeden bir satıra tıklayınca video oraya gider.
+- **Düzeltmek.** "Düzelt"e bas, Türkçeyi değiştir, kaydet. Düzeltme hemen kayda geçer; "Videoya yaz" deyince `.mkv` içindeki altyazı da yenilenir. Aynı video yeniden işlenirse düzeltmelerin korunur.
+- **Kısayollar.** Boşluk oynat/durdur, ←/→ 5 sn, ↑/↓ ses, F tam ekran, E düzelt, Esc geri.
+- **Görüntü gelmiyorsa.** AV1 videolar yalnız ekran kartı destekliyorsa oynar. Uygulama bunu söyler; "Sistem oynatıcısında aç"ı kullan. Yeni indirmelerde, varsa AV1 dışındaki biçim seçilir.
 
 </details>
 
@@ -278,12 +291,14 @@ src/altyazai/
   cli.py          komut satırı girişi
   gui.py          PySide6 ana pencere (ana ekran, ayarlar, kuyruk, sürükle-bırak, özeti yeniden deneme, soru)
   gui_summary.py  özet ve "Videolarım" ekranları (bölüm zaman çizgisi, liste, kayıtlar)
+  gui_player.py   uygulama içi oynatıcı (çift altyazı, satır listesi, düzeltme)
   gui_theme.py    açık/koyu tema renkleri, simgeler, yazı tipleri
   gui_widgets.py  sekme düğmesi, ilerleme çubuğu, kuyruk listesi, bırakma ekranı
   config.py       kullanıcı ayarları (JSON), çalışma klasörünün yeri
   pipeline.py     kaynak çözme -> ön kontrol -> indirme -> ses çözme -> çeviri -> bölüm ve özet -> gömme, devam kaydı, özeti yeniden deneme
   insights.py     döküm metninden bölümler, özet ve ana noktalar
   ask.py          videoya soru: dökümden yanıt ve dayandığı cümleler
+  edits.py        elle altyazı düzeltme: kayda, istenince videoya yazar
   library.py      her video için bir JSON kaydı (özet, bölümler, satırlar)
   transcribe.py   Whisper (Windows/Linux: faster-whisper, macOS: mlx-whisper), şarkı geçişi
   translate.py    çeviri (Ollama / Claude) ve terim koruma

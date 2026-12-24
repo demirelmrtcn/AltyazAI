@@ -447,3 +447,67 @@ def test_vtt_with_only_sound_tags_falls_back_to_whisper(env, monkeypatch):
     monkeypatch.setattr(P, "_download", dl)
     assert P.run("https://x/klip", env.cfg, quiet).exists()
     assert env.transcribe == 1
+
+
+# --- elle düzeltmeler ve biçim seçimi ---
+
+def test_edits_survive_reprocessing(env, tmp_path):
+    from altyazai import edits as E
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x")
+    P.run(str(src), env.cfg, quiet)
+    rid = P.record_id(str(src))
+    E.edit_segment(rid, 3, "Elle düzeltildi.")
+    P.run(str(src), env.cfg, quiet)
+    rec = L.load(rid)
+    assert rec["segments"][3][3] == "Elle düzeltildi." and rec["edited"] == [3] and not rec.get("edits_pending")
+    assert rec["segments"][4][3] != "Elle düzeltildi."
+
+
+@pytest.mark.parametrize("old", [{"segments": None}, {"segments": [1]}, {"segments": [], "edited": 5}, {"edited": [0]},
+                                 {"segments": [[0, 1, f"Line {i}."] for i in range(30)], "edited": [0]},
+                                 {"segments": [[0, 1, f"Line {i}.", "t"] for i in range(30)], "edited": 5}])
+def test_malformed_old_record_is_ignored(env, tmp_path, old):
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x")
+    L.save({"id": P.record_id(str(src))} | old)
+    P.run(str(src), env.cfg, quiet)
+    rec = L.load(P.record_id(str(src)))
+    assert len(rec["segments"]) == 30 and "edited" not in rec
+
+
+def test_retry_insights_keeps_edits_made_meanwhile(env, monkeypatch):
+    from altyazai import edits as E
+    L.save({"id": "r1", "path": "", "segments": [[0, 1, "Hi.", "Selam."]]})
+
+    def slow_build(*a):
+        E.edit_segment("r1", 0, "Merhaba.")
+        return {"summary": "Özet", "chapters": []}
+
+    monkeypatch.setattr(P.insights, "build", slow_build)
+    rec = P.retry_insights("r1", env.cfg, quiet)
+    assert rec == L.load("r1") and rec["summary"] == "Özet" and rec["status"] == "ok"
+    assert rec["segments"][0][3] == "Merhaba." and rec["edited"] == [0] and rec["edits_pending"] is True
+
+
+def _pick(formats):
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "format": P.FORMAT, "format_sort": P.FORMAT_SORT}) as ydl:
+        info = ydl.process_ie_result({
+            "id": "x", "title": "x", "extractor": "youtube", "extractor_key": "Youtube", "webpage_url": "https://x",
+            "formats": [{"url": "https://x/" + f["format_id"], "ext": "mp4", "protocol": "https"} | f for f in formats],
+            "_format_sort_fields": ("quality", "res", "fps", "hdr:12", "source", "vcodec", "channels", "acodec", "lang", "proto"),
+        }, download=False)
+    return [f["format_id"] for f in info.get("requested_formats") or [info]]
+
+
+def test_format_prefers_non_av1_at_same_resolution():
+    v = lambda i, h, codec, q: {"format_id": i, "height": h, "vcodec": codec, "acodec": "none", "quality": q, "tbr": h}  # noqa: E731
+    a = lambda i, lang, pref: {"format_id": i, "vcodec": "none", "acodec": "opus", "language": lang, "language_preference": pref}  # noqa: E731
+    av1, vp9, h264 = v("av1", 1080, "av01.0.08M.08", 9), v("vp9", 1080, "vp09.00.40.08", 9), v("h264", 360, "avc1.4d401e", 6)
+    audio = [a("en", "en", -1), a("tr", "tr", 10)]
+    assert _pick([av1, vp9, h264, *audio]) == ["vp9", "en"]
+    assert _pick([av1, h264, *audio]) == ["av1", "en"]  # 1080p AV1, 360p'ye yenilmez
+    assert _pick([av1, v("big", 2160, "vp9", 11), *audio]) == ["av1", "en"]  # 1080 sınırı
+    premium = v("premium", 1080, "av01.0.09M.08", 9) | {"source_preference": 99}
+    assert _pick([av1, vp9, premium, *audio]) == ["vp9", "en"]  # YouTube "1080p Premium" AV1 (gerçek videoda görüldü)
