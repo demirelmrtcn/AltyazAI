@@ -49,7 +49,8 @@ class Segmented(QFrame):
             self.group.addButton(b, i)
             lay.addWidget(b, 1 if small else 0)
         self.group.button(0).setChecked(True)
-        self.group.idClicked.connect(self.changed)
+        # idClicked değil: ekran okuyucu düğmeyi tıklamadan seçer (macOS AXPress -> toggle)
+        self.group.idToggled.connect(lambda i, on: on and self.changed.emit(i))
 
     def set_shadow(self, on: bool) -> None:
         self._shadow = on
@@ -63,7 +64,10 @@ class Segmented(QFrame):
         return self.group.checkedId()
 
     def set_index(self, i: int) -> None:
+        """Koddan seçim: changed yayılmaz."""
+        self.group.blockSignals(True)
         self.group.button(i).setChecked(True)
+        self.group.blockSignals(False)
 
 
 class FocusRing(QObject):

@@ -1463,3 +1463,21 @@ def test_ask_finishing_under_close_question_does_not_stick(env, ask, monkeypatch
     assert not w.close()  # "Hayır": biten soru işlendi, durum takılı kalmadı, kuyruk sürdü
     wait_until(idle(w))
     assert w.asker is None and w.sum_page.ans["state"] == "ok" and states(w) == ["done"]
+
+
+def test_segmented_follows_screen_reader(env):
+    """Ekran okuyucunun seçimi (tıklama olmadan toggle) sayfayı ve ayarı değiştirir; koddan seçim sinyal yaymaz."""
+    from PySide6.QtGui import QAccessible, QAccessibleActionInterface
+
+    w = env.win
+    b = w.seg.group.button(1)
+    QAccessible.queryAccessibleInterface(b).actionInterface().doAction(QAccessibleActionInterface.toggleAction())
+    assert w.card_live.isVisible() and not w.card_dl.isVisible()
+    w.save_seg.group.button(1).toggle()
+    assert w.cfg.live_save is False
+    got = []
+    w.seg.changed.connect(got.append)
+    w.seg.set_index(0)
+    assert got == [] and w.seg.index() == 0
+    w.seg.group.button(1).click()
+    assert got == [1]
